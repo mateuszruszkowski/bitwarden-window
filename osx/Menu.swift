@@ -101,7 +101,11 @@ struct WindowClient {
         let (code, data) = try run(broker, ["status"])
         if code == 1 { return nil }
         if code == 4 { throw WindowError.busy }
-        let line = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .newlines)
+        let output = String(decoding: data, as: UTF8.self)
+        guard let first = output.split(whereSeparator: \.isNewline).first else {
+            throw WindowError.unavailable
+        }
+        let line = String(first)
         let prefix = "Bitwarden window open; "
         let suffix = " seconds remaining."
         guard code == 0, line.hasPrefix(prefix), line.hasSuffix(suffix),
