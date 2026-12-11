@@ -192,7 +192,11 @@ class Fixture(unittest.TestCase):
     def identity(self):
         if self.age is None:
             self.skipTest("requires age-keygen")
-        subprocess.run([self.age, "-o", self.key], check=True, capture_output=True)
+        result = subprocess.run([self.age, "-pq=false", "-o", self.key], capture_output=True)
+        # Older releases generate X25519 keys by default and do not have -pq.
+        if result.returncode == 2 and result.stderr.startswith(b"flag provided but not defined: -pq\n"):
+            result = subprocess.run([self.age, "-o", self.key], capture_output=True)
+        result.check_returncode()
         self.key.chmod(0o600)
 
     def principal(self):
