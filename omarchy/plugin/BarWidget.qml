@@ -50,7 +50,8 @@ BarWidget {
     }
 
     function acceptStatus(code, normalExit) {
-        const match = normalExit && code === 0 && /^Bitwarden window open; (\d{1,4}) seconds remaining\.$/.exec(output.text.trim())
+        const statusLine = output.text.trim().split(/\r?\n/, 1)[0]
+        const match = normalExit && code === 0 && /^Bitwarden window open; (\d{1,4}) seconds remaining\.$/.exec(statusLine)
         const now = Date.now()
         const deadline = match && Number(match[1]) <= 3600 ? now + Math.max(1, Number(match[1])) * 1000 : 0
         for (const widget of widgets()) {
