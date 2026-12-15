@@ -538,6 +538,88 @@ class TestCore(Fixture):
         self.assertNotIn("create", self.calls())
 
 
+class TestLookup(Fixture):
+    def setUp(self):
+        super().setUp()
+        self.configure(allow_lookup=True)
+        self.user = self.principal()
+        self.deadline = int(self.core.now()) + 600
+        self.item = {"name": "Alpha", "id": str(uuid4()), "type": 1, "login": {"password": SECRET}}
+
+    def lookup(self, raw=b"name\nAlpha"):
+        return self.core.lookup(TOKEN.decode(), self.user, raw, self.deadline)
+
+    def test_requires_explicit_consent_at_unlock_and_request(self):
+        for invalid in (1, "true", None, []):
+            self.configure(allow_lookup=invalid)
+            with self.assertRaisesRegex(self.core.Failure, "^config$"):
+                self.principal()
+        self.configure()
+        with self.assertRaisesRegex(self.core.Failure, "^lookup_auth$"):
+            self.lookup()
+        self.user = self.principal()
+        self.configure(allow_lookup=True)
+        with self.assertRaisesRegex(self.core.Failure, "^lookup_disabled$"):
+            self.lookup()
+        self.assertNotIn("sync", self.calls())
+        self.assertNotIn("list", self.calls())
+
+    def test_rejects_bad_selectors_before_sync(self):
+        with patch.object(self.core, "native") as native:
+            for raw in (b"name\n", b"name\n ", b"name\nA\nB", b"name\n\xff", b"id\n--help",
+                        b"id\nAlpha", b"all\n*", b"ids\n" + b"x" * 1025):
+                with self.assertRaisesRegex(self.core.Failure, "^lookup_usage$"):
+                    self.lookup(raw)
+            native.assert_not_called()
+
+    def test_failed_sync_prevents_stale_reads_and_retry_refreshes(self):
+        status = self.state["status"]
+        responses = [status, self.core.Failure("vault"), status, None, status, [self.item], status]
+        with patch.object(self.core, "native", side_effect=responses) as native:
+            with self.assertRaisesRegex(self.core.Failure, "^lookup_failed$"):
+                self.lookup()
+            self.assertTrue(self.lookup().endswith("\n" + SECRET))
+            self.assertEqual([call.args[1:] for call in native.call_args_list],
+                             [("status",), ("sync",), ("status",), ("sync",), ("status",),
+                              ("list", "items", "--search=Alpha"), ("status",)])
+
+    def test_checks_native_lock_and_identity_after_read(self):
+        status = self.state["status"]
+        for change in ({"userId": "other"}, {"serverUrl": "https://other.invalid"}, {"status": "locked"}):
+            replies = [status, None, status, [self.item], {**status, **change}]
+            with patch.object(self.core, "native", side_effect=replies):
+                with self.assertRaisesRegex(self.core.Failure, "^lookup_auth$"):
+                    self.lookup()
+
+    def test_rejects_unavailable_or_mismatched_results(self):
+        status = self.state["status"]
+        for change, code in (({"deletedDate": "today"}, "missing"), ({"archivedDate": "today"}, "missing"),
+                             ({"type": 2}, "missing"), ({"name": "alpha"}, "missing"),
+                             ({"reprompt": 1}, "restricted"), ({"viewPassword": False}, "restricted"),
+                             ({"login": {}}, "restricted"), ({"login": {"password": ""}}, "restricted"),
+                             ({"id": SECRET}, "lookup_failed")):
+            replies = [status, None, status, [{**self.item, **change}], status]
+            with patch.object(self.core, "native", side_effect=replies):
+                with self.assertRaisesRegex(self.core.Failure, f"^{code}$"):
+                    self.lookup()
+        with patch.object(self.core, "native", side_effect=[status, None, status, self.item, status]):
+            with self.assertRaisesRegex(self.core.Failure, "^lookup_failed$"):
+                self.lookup(f"id\n{uuid4()}".encode())
+
+    def test_client_rejects_truncation_wrong_kind_and_expiry_before_output(self):
+        for args, reply, code in [
+                (["Alpha"], f"password {self.deadline} 5\nabc", "service"),
+                (["Alpha"], "password 0 3\nabc", "expired"),
+                (["--ids", "Alpha"], f"password {self.deadline} 3\nabc", "service"),
+                (["--ids", "Alpha"], f"ids {self.deadline} 4\nabc\n", "service")]:
+            with patch.object(os, "fstat", return_value=SimpleNamespace(st_mode=stat.S_IFIFO)):
+                with self.assertRaisesRegex(self.core.Failure, f"^{code}$"):
+                    self.core.lookup_client(args, lambda _: reply)
+        with patch.object(os, "fstat", return_value=SimpleNamespace(st_mode=stat.S_IFREG)):
+            with self.assertRaisesRegex(self.core.Failure, "^lookup_pipe$"):
+                self.core.lookup_client(["Alpha"], lambda _: self.fail("unexpected request"))
+
+
 class TestKeyring(Fixture):
     NAMES = ["Alpha", "Beta", "Gamma", "Delta", "Epsilon", "Zeta #1; $HOME 'x' ąę"]
     TRICKY = NAMES[-1]
@@ -756,6 +838,69 @@ except g["core"].Failure as exc:
         self.assertNotIn("create", self.calls())
         locked = self.cli("lock")
         self.assertEqual(locked.returncode, 0, locked.stderr)
+        self.assert_relocked()
+
+    def test_lookup_reads_only_while_open(self):
+        self.configure(allow_lookup=True)
+        self.open_window()
+        name = "Fixture login"
+        secret = SECRET + " zażółć "
+        first, second = str(uuid4()), str(uuid4())
+        item = {"id": first, "type": 1, "name": name, "login": {"password": secret}}
+        items = self.home / "items"
+        items.write_text(json.dumps([item]))
+        got = self.cli("lookup", name)
+        self.assertEqual((got.returncode, got.stdout, got.stderr), (0, secret.encode(), b""))
+
+        def assert_denied(*args):
+            result = self.cli(*args)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, b"")
+            self.assertNotIn(SECRET.encode(), result.stderr)
+
+        assert_denied("get", name)
+
+        primary, secondary = pty.openpty()
+        with os.fdopen(primary, "rb", buffering=0) as reader, os.fdopen(secondary, "wb") as terminal:
+            refused = subprocess.run([self.launcher, "lookup", name], stdout=terminal,
+                                     stderr=subprocess.PIPE, timeout=75)
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertNotIn(SECRET.encode(), refused.stderr)
+            os.set_blocking(primary, False)
+            self.assertIsNone(reader.read(1))
+
+        items.write_text(json.dumps([item, dict(item, id=second, login={"password": SECRET + "-other"}),
+                                     dict(item, id=str(uuid4()), name=name.lower()),
+                                     dict(item, id=str(uuid4()), name=name + " extra"),
+                                     dict(item, id=str(uuid4()), deletedDate="2026-01-01"),
+                                     dict(item, id=str(uuid4()), archivedDate="2026-01-01"),
+                                     {"id": str(uuid4()), "type": 2, "name": name}]))
+        ids = self.cli("lookup", "--ids", name)
+        self.assertEqual((ids.returncode, ids.stderr), (0, b""))
+        self.assertCountEqual(ids.stdout.splitlines(keepends=True),
+                              [(i + "\n").encode() for i in (first, second)])
+        assert_denied("lookup", name)
+        got = self.cli("lookup", "--id", second)
+        self.assertEqual((got.returncode, got.stdout, got.stderr), (0, (SECRET + "-other").encode(), b""))
+        self.assertEqual(self.cli("lock").returncode, 0)
+        self.assert_relocked()
+        assert_denied("lookup", "--id", first)
+        self.assertNotIn(SECRET, (self.home / "argv").read_text())
+        self.assertFalse((self.home / "keyring-store").exists())
+
+    def test_lookup_expires_during_sync(self):
+        self.configure(allow_lookup=True)
+        self.state["sync_delay"] = 90
+        self.save_state()
+        (self.home / "short").touch()
+        self.open_window()
+        (self.home / "items").write_text(json.dumps([{"id": str(uuid4()), "type": 1, "name": "Alpha",
+                                                      "login": {"password": SECRET}}]))
+        result = self.cli("lookup", "Alpha")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, b"")
+        self.assertNotIn(SECRET.encode(), result.stderr)
+        self.assertIn("sync", self.calls())
         self.assert_relocked()
 
     def test_keyring_copy_outlives_the_window(self):

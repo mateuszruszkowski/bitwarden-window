@@ -106,8 +106,7 @@ def serve(stamp):
                 conn.settimeout(2)
                 try:
                     same_user(conn)
-                    # One datagram per request. Only save carries data; core.save rejects truncation.
-                    cmd = conn.recv(core.REQUEST_LIMIT + 6)
+                    cmd = conn.recv(core.REQUEST_LIMIT + len(b"save\n") + 1)
                 except (OSError, core.Failure):
                     continue
                 try:
@@ -117,6 +116,8 @@ def serve(stamp):
                         response = core.escrow(token, user)
                     elif cmd.startswith(b"save\n"):
                         response = core.save(token, user, cmd[5:])
+                    elif cmd.startswith(b"lookup\n"):
+                        response = core.lookup(token, user, cmd[7:], deadline)
                     else:
                         response = "service"
                     if core.now() >= deadline:
@@ -124,11 +125,12 @@ def serve(stamp):
                 except core.Failure as exc:
                     response = str(exc)
                 try:
-                    conn.sendall(response.encode("ascii"))
+                    conn.sendall(response.encode())
                 except OSError:
                     pass
                 if response in ("auth", "expired", "vault"):
                     return
+                del response
 
 
 def service_state():
@@ -222,18 +224,26 @@ def start(stamp, token):
     report_open(deadline)
 
 
-def request(cmd, data=b""):
+def exchange(data):
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as client:
             client.settimeout(240)
             client.connect(str(SOCKET))
             same_user(client)
-            client.sendall(cmd.encode() + data)
-            result = client.recv(64).decode("ascii")
+            client.sendall(data)
+            if data.startswith(b"lookup\n"):
+                result = client.recv(core.LOOKUP_LIMIT + 65).decode()
+            else:
+                result = client.recv(64).decode("ascii")
     except (FileNotFoundError, ConnectionRefusedError, ConnectionResetError, BrokenPipeError):
         raise core.Failure("closed") from None
     if result in core.MESSAGES:
         raise core.Failure(result)
+    return result
+
+
+def request(cmd, data=b""):
+    result = exchange(cmd.encode() + data)
     if cmd == "status" and result.startswith("open ") and result[5:].isascii() and result[5:].isdecimal():
         report_open(int(result[5:]))
     elif cmd == "obsidian" and result in ("created", "verified"):
@@ -273,6 +283,8 @@ def main(args):
             print(summary)
     elif len(args) == 2 and args[0] == "get":
         core.keyring_get(args[1])
+    elif args[:1] == ["lookup"]:
+        core.lookup_client(args[1:], exchange)
     elif args[:1] in (["upgrade"], ["update"]):
         upgrade = HOME / ".local/lib/bw-window/upgrade.py"
         os.execv(sys.executable, [sys.executable, "-I", str(upgrade), *args[1:]])
@@ -306,7 +318,8 @@ def main(args):
                 stop()
                 print("Bitwarden window closed.")
     else:
-        print("Usage: bw-window {now|status|get NAME|recovery-note|save NAME|lock|upgrade [TAG]|update [TAG]|start STAMP}", file=sys.stderr)
+        print("Usage: bw-window {now|status|get NAME|lookup NAME|lookup --id UUID|lookup --ids NAME|"
+              "recovery-note|save NAME|lock|upgrade [TAG]|update [TAG]|start STAMP}", file=sys.stderr)
         return 2
     return 0
 

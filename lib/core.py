@@ -25,6 +25,8 @@ SECRET_LIMIT = 3072
 # UTF-8 byte limits of one `save` request. JSON escaping at most doubles them.
 LOGIN_LIMITS = {"name": 256, "secret": SECRET_LIMIT, "username": 256, "uri": 2048, "notes": 4096}
 REQUEST_LIMIT = 32768
+LOOKUP_LIMIT = 32768
+ITEM_ID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 # Keyring entries are generic passwords of this service, one account per configured item name.
 KEYRING_SERVICE = "bitwarden-window"
 # Two hex digits per byte must stay well within one `security -i` input line.
@@ -40,7 +42,7 @@ MESSAGES = {
     "auth": "The authenticated Bitwarden account or server could not be verified.",
     "config": "Check the local Bitwarden window configuration.",
     "key": "The configured age identity could not be validated.",
-    "https": "Vault writes require an HTTPS Bitwarden server.",
+    "https": "This operation requires an HTTPS Bitwarden server.",
     "conflict": "An existing vault item conflicts with the requested personal item.",
     "different": "The stored identity differs from the local identity.",
     "duplicate": "Multiple vault items match the requested name.",
@@ -53,6 +55,14 @@ MESSAGES = {
     "service": "The local Bitwarden window service could not complete the request.",
     "unlisted": "This name is not listed in keyring_items of the local configuration.",
     "keyring": "No synced value for this name is available in the system keyring.",
+    "lookup_usage": "Usage: bw-window lookup [--name] NAME | lookup --id UUID | lookup --ids NAME",
+    "lookup_pipe": "Pipe the password directly to the consuming command.",
+    "lookup_disabled": "Vault lookup was not enabled when this window opened.",
+    "lookup_failed": "Could not sync or read the vault. Check the window and retry.",
+    "lookup_auth": "The unlocked account, server or window configuration changed.",
+    "missing": "No matching active login was found.",
+    "restricted": "This login has no available password or requires additional approval.",
+    "lookup_size": "The lookup result exceeds the response limit.",
 }
 
 
@@ -137,6 +147,7 @@ class Settings(NamedTuple):
     identity: Path | None
     title: str | None
     keyring: tuple = ()
+    allow_lookup: bool = False
 
 
 def server_url(value):
@@ -177,7 +188,10 @@ def settings():
         except FileNotFoundError:
             values = {}
         if not isinstance(values, dict) or values.keys() - {"server_url", "identity_file", "note_title",
-                                                             "keyring_items"}:
+                                                             "keyring_items", "allow_lookup"}:
+            raise ValueError
+        allow_lookup = values.get("allow_lookup", False)
+        if not isinstance(allow_lookup, bool):
             raise ValueError
         server = server_url(values["server_url"]) if "server_url" in values else None
         if server is not None and not server.startswith("https://"):
@@ -191,7 +205,7 @@ def settings():
         if title is not None and (not isinstance(title, str) or not title or len(title) > 256
                                   or not title.isprintable() or title.strip() != title or title.startswith("-")):
             raise ValueError
-        return Settings(server, identity, title, keyring_names(values.get("keyring_items", [])))
+        return Settings(server, identity, title, keyring_names(values.get("keyring_items", [])), allow_lookup)
     except (AttributeError, TypeError, ValueError, OSError, RecursionError):
         raise Failure("config") from None
 
@@ -549,6 +563,118 @@ def save(token, user, data):
         raise Failure("verify")
     account(token, principal)
     return outcome
+
+
+def lookup_selector(raw):
+    try:
+        mode, value = raw.decode().split("\n", 1)
+    except ValueError:
+        raise Failure("lookup_usage") from None
+    if mode == "id" and ITEM_ID.fullmatch(value):
+        return mode, value.lower()
+    if mode in ("name", "ids") and value.strip() and value.isprintable() and len(raw) <= 1024:
+        return mode, value
+    raise Failure("lookup_usage")
+
+
+def lookup_client(args, request):
+    if len(args) == 1 and not args[0].startswith("--"):
+        mode, value = "name", args[0]
+    elif len(args) == 2 and args[0] in ("--name", "--id", "--ids"):
+        mode, value = args[0][2:], args[1]
+    else:
+        raise Failure("lookup_usage")
+    raw = f"{mode}\n{value}".encode()
+    lookup_selector(raw)
+    if mode != "ids" and not stat.S_ISFIFO(os.fstat(1).st_mode):
+        raise Failure("lookup_pipe")
+    reply = request(b"lookup\n" + raw)
+    header, _, payload = reply.partition("\n")
+    fields = header.split(" ")
+    kind = "ids" if mode == "ids" else "password"
+    data = payload.encode()
+    if (len(fields) != 3 or fields[0] != kind or not fields[1].isascii() or not fields[1].isdecimal()
+            or not data or fields[2] != str(len(data)) or len(data) > LOOKUP_LIMIT):
+        raise Failure("service")
+    if mode == "ids" and (not payload.endswith("\n")
+                          or not all(ITEM_ID.fullmatch(i) for i in payload[:-1].split("\n"))):
+        raise Failure("service")
+    if now() >= int(fields[1]):
+        raise Failure("expired")
+    sys.stdout.buffer.write(data)
+    sys.stdout.buffer.flush()
+
+
+def lookup_items(token, user, mode, value):
+    """A failed read must not relock other clients."""
+    if not isinstance(user, Account) or not user.configuration.allow_lookup:
+        raise Failure("lookup_disabled")
+    if not user.server.startswith("https://"):
+        raise Failure("https")
+    try:
+        account(token, user)
+        native(token, "sync")
+        account(token, user)
+        if mode == "id":
+            items = [native(token, "get", "item", value, as_json=True)]
+        else:
+            items = native(token, "list", "items", "--search=" + value, as_json=True)
+        account(token, user)
+    except Failure as exc:
+        if str(exc) == "vault":
+            raise Failure("lookup_failed") from None
+        if str(exc) == "auth":
+            raise Failure("lookup_auth") from None
+        raise
+    if not isinstance(items, list):
+        raise Failure("lookup_failed")
+    matches = []
+    for item in items:
+        if not isinstance(item, dict) or not isinstance(item.get("name"), str):
+            raise Failure("lookup_failed")
+        if mode != "id" and item["name"] != value:
+            continue
+        item_id = item.get("id")
+        if (not isinstance(item_id, str) or not ITEM_ID.fullmatch(item_id)
+                or (mode == "id" and item_id.lower() != value)):
+            raise Failure("lookup_failed")
+        if type(item.get("type")) is not int:
+            raise Failure("lookup_failed")
+        if item.get("deletedDate") or item.get("archivedDate") or item["type"] != 1:
+            continue
+        matches.append(item)
+    if not matches:
+        raise Failure("missing")
+    return matches
+
+
+def lookup(token, user, raw, deadline):
+    mode, value = lookup_selector(raw)
+    if now() >= deadline:
+        raise Failure("expired")
+    matches = lookup_items(token, user, mode, value)
+    if mode == "ids":
+        kind = "ids"
+        payload = "".join(item["id"] + "\n" for item in matches)
+    else:
+        if len(matches) != 1:
+            raise Failure("duplicate")
+        item = matches[0]
+        login = item.get("login")
+        payload = login.get("password") if isinstance(login, dict) else None
+        if (item.get("reprompt", 0) != 0 or item.get("viewPassword", True) is not True
+                or not isinstance(payload, str) or not payload):
+            raise Failure("restricted")
+        kind = "password"
+    try:
+        size = len(payload.encode())
+    except UnicodeError:
+        raise Failure("lookup_failed") from None
+    if size > LOOKUP_LIMIT:
+        raise Failure("lookup_size")
+    if now() >= deadline:
+        raise Failure("expired")
+    return f"{kind} {deadline} {size}\n{payload}"
 
 
 def keyring_env():
