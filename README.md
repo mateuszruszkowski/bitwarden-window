@@ -2,7 +2,7 @@
 
 A menu-bar countdown for the official Bitwarden CLI on **Omarchy Linux** and **macOS**. Click **BW**, unlock once, and see how many minutes remain. The window lasts one hour from authentication, including time spent asleep. Using it from another terminal does not reset the timer.
 
-Use it when a shell script or local assistant needs to check whether the vault is open, or to back up one dedicated age recovery key. The scoped client never returns the session token or the contents of a vault item. This is an independent project, unaffiliated with Bitwarden, Omarchy or age.
+Use it to check the timer, back up a dedicated age recovery key, or pass a login password to a trusted command. The scoped client never returns the session token or a complete vault item. [On-demand lookup](#on-demand-lookup) is optional and requires a build newer than v0.8.1. This is an independent project, unaffiliated with Bitwarden, Omarchy or age.
 
 ## Install
 
@@ -108,13 +108,16 @@ The installer registers **`use-bitwarden-window`** under `~/.agents/skills/` for
 | Codex | `$use-bitwarden-window How many minutes are left on this computer?` |
 | Claude Code | `/use-bitwarden-window Check the timer on this computer.` |
 
-A status request only checks the timer. If the window is closed, unlock locally with **BW** and ask the agent to check again. Ask explicitly to create or verify the configured recovery note, or to save a secret. An agent passes a [keyring copy](#optional-keyring-copy) to a command through a pipe or `$(...)` and does not show it in chat. The agent uses the following commands.
+A status request only checks the timer. If the window is closed, unlock locally with **BW** and ask the agent to check again. Ask explicitly to create or verify the configured recovery note, or to save a secret. An agent pipes a password directly into the authorized command and keeps it out of chat.
 
 | Command | Result |
 | --- | --- |
 | `~/.local/bin/bw-window status` | Remaining seconds while the window is open (exit 0). A closed window exits 1 |
 | `~/.local/bin/bw-window recovery-note` | Create or verify the one configured recovery note on explicit request |
 | `~/.local/bin/bw-window save NAME [--username USER] [--uri URL] [--notes-file FILE] < SECRET` | Create or verify one personal login item on explicit request |
+| `~/.local/bin/bw-window lookup NAME` | Pipe the current password of one active login with that exact name |
+| `~/.local/bin/bw-window lookup --ids NAME` | List only the UUIDs of active logins with that exact name |
+| `~/.local/bin/bw-window lookup --id UUID` | Pipe the current password of that login |
 | `~/.local/bin/bw-window get NAME` | Print one value copied to the keyring at the last unlock, for a name in `keyring_items` |
 | `~/.local/bin/bw-window upgrade [vX.Y.Z]` | Install the latest or the given release while the window is closed, at your request. `update` is the same command |
 
@@ -123,6 +126,29 @@ A status request only checks the timer. If the window is closed, unlock locally 
 `save` stores one secret, such as an API key, as the password of a personal login item named `NAME`. It reads the secret only from piped standard input, never from arguments or the environment: one line of printable text of at most 3072 bytes, with the trailing newline removed. For example, run `ssh host 'cat ~/.config/app/token' | ~/.local/bin/bw-window save "App API key"`. The command never edits or deletes an item. If an item with the same name already holds the same secret and every supplied option, it is only verified. Any other matching item, including one in the archive or trash, is reported as a conflict and left unchanged. Like the recovery note, `save` requires an HTTPS server, stops if the account or server changes, and verifies the item after sync. It prints one result line and never prints the secret or the item. After an uncertain write, run the same command again to verify the item.
 
 A local process with access to your user account can call these operations. The tool is intended for trusted scripts on a trusted workstation. It is not a sandbox for untrusted same-user code. During a vault operation the official CLI receives its token in the child process environment. Code running as you, or as an administrator, can potentially inspect it, replace user-owned executables or read your local identity file. Expiry, manual lock and a macOS broker restart call `bw lock` for the same CLI profile. Expect other terminals using that profile to need a fresh unlock. If you run native `bw lock` yourself, the badge may continue counting down while the next recovery operation detects the locked vault. The desktop app and browser extension have their own unlock state.
+
+## On-demand lookup
+
+This checkout adds `lookup`. The v0.8.1 downloads do not include it. Install the reviewed checkout with `./install.sh` while the window is closed. Before you unlock, add `"allow_lookup": true` to the JSON object in `~/.config/bw-window/config.json`. Keep the file private with mode `0600`. Preserve the other settings. Omit the option or set it to `false` to disable lookup. Remove the option before downgrading to v0.8.1.
+
+**Any process running as you can request individual passwords while the window is open.** Enable this only on a trusted account. A process could make repeated requests or keep a password it received. The broker never adds a lookup result to the [keyring](#optional-keyring-copy).
+
+Use an exact, case-sensitive login name. Use `--name` for names that start with `--`. The consuming program must accept a password on standard input and reject empty input. In Bash or Zsh, enable `pipefail` so a failed lookup fails the pipeline.
+
+```sh
+set -o pipefail
+bw-window lookup "App API key" | some-tool --token-stdin
+```
+
+If several active logins share a name, lookup fails. Run `bw-window lookup --ids "App API key"` for matching IDs only, one per line. Confirm the intended ID with the owner before using it. Never select the first match by position.
+
+```sh
+bw-window lookup --id 11111111-2222-4333-8444-555555555555 | some-tool --token-stdin
+```
+
+Each request syncs the official CLI over HTTPS and checks the account, server, configuration and unlock state. A login saved after unlock is available after a successful sync. If sync fails, retry the same command. There is no fallback to a cached password. Trash, archived items, secure notes, and logins with hidden passwords or a master password prompt cannot supply a password.
+
+Success returns the password as UTF-8 bytes with no added newline. The client requires a pipe for passwords and refuses a terminal or regular file. Use a trusted consumer that keeps its input private. A failure returns a nonzero exit code and a fixed message on standard error. Locking or expiry ends access without changing the original deadline. A separate `get` can still read a previously approved keyring copy.
 
 ## Optional keyring copy
 
@@ -142,7 +168,6 @@ Read a copied value with
 
 ```sh
 ~/.local/bin/bw-window get "App API key" | some-tool --token-stdin
-TOKEN="$(~/.local/bin/bw-window get "App API key")"
 ```
 
 `get` prints the value to standard output **without a trailing newline** and exits 0. It works while the window is open or closed. It reads only names that are still in `keyring_items`, and it exits 1 with a message on standard error when the name is not listed or no copy is available. `status` adds a line such as `Keyring: 1 of 2 listed items synced at the last unlock; not synced: Mail relay password (missing).` The codes are `missing`, `duplicate`, `unsupported`, `keyring` (the keyring refused or failed) and `vault` (the vault could not be read). On macOS `status` shows `pending` while the copy is still running just after an unlock. The broker never prints, logs or passes a value on a command line. A copy stays in the keyring until the next unlock after you remove its name, and uninstalling does not remove copies. To remove all of them, empty the list or delete it, then unlock once.
