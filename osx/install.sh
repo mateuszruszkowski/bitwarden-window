@@ -71,7 +71,8 @@ def bootout(label):
     deadline = time.monotonic() + 65
     while launch("print", target, check=False).returncode == 0:
         if time.monotonic() >= deadline:
-            raise RuntimeError(f"Timed out waiting for launchd to remove {label}.")
+            raise RuntimeError(f"Timed out waiting for launchd to remove {label}. "
+                               "The service may stop later. Retry this command after the job disappears.")
         time.sleep(0.05)
 
 
