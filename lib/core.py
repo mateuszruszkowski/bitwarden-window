@@ -181,10 +181,16 @@ def keyring_names(value):
 
 
 def settings():
+    def unique_keys(pairs):
+        values = dict(pairs)
+        if len(values) != len(pairs):
+            raise ValueError
+        return values
+
     path = HOME_DIR / ".config/bw-window/config.json"
     try:
         try:
-            values = json.loads(read_file(path, 16384))
+            values = json.loads(read_file(path, 16384), object_pairs_hook=unique_keys)
         except FileNotFoundError:
             values = {}
         if not isinstance(values, dict) or values.keys() - {"server_url", "identity_file", "note_title",
@@ -232,7 +238,7 @@ def native(token, *args, data=b"", as_json=False):
                 return None
         result.check_returncode()
         return json.loads(result.stdout) if as_json else None
-    except (ValueError, OSError, subprocess.SubprocessError):
+    except (ValueError, OSError, RecursionError, subprocess.SubprocessError):
         raise Failure("vault") from None
 
 
@@ -599,10 +605,17 @@ def lookup_client(args, request):
     if mode == "ids" and (not payload.endswith("\n")
                           or not all(ITEM_ID.fullmatch(i) for i in payload[:-1].split("\n"))):
         raise Failure("service")
-    if now() >= int(fields[1]):
-        raise Failure("expired")
-    sys.stdout.buffer.write(data)
-    sys.stdout.buffer.flush()
+    deadline = int(fields[1])
+    try:
+        while data:
+            if now() >= deadline:
+                raise Failure("expired")
+            sent = os.write(1, data)
+            if not sent:
+                raise Failure("service")
+            data = data[sent:]
+    except OSError:
+        raise Failure("service") from None
 
 
 def lookup_items(token, user, mode, value):
@@ -662,7 +675,7 @@ def lookup(token, user, raw, deadline):
         item = matches[0]
         login = item.get("login")
         payload = login.get("password") if isinstance(login, dict) else None
-        if (item.get("reprompt", 0) != 0 or item.get("viewPassword", True) is not True
+        if (item.get("reprompt") != 0 or item.get("viewPassword", True) is not True
                 or not isinstance(payload, str) or not payload):
             raise Failure("restricted")
         kind = "password"

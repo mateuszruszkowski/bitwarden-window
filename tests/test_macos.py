@@ -61,7 +61,8 @@ elif cmd == "list":
     print("[]" if not note.exists() or "--archived" in args or "--trash" in args else "[" + note.read_text() + "]")
 elif cmd == "create":
     item = json.loads(base64.b64decode(sys.stdin.buffer.read()))
-    item["id"] = "fixture"
+    item["id"] = "0ea50145-a372-45ca-8270-a9cf30a7a4be"
+    item["reprompt"] = 0
     with (home / "fixture-item.json").open("x") as out:
         json.dump(item, out)
     print(json.dumps(item))
@@ -268,8 +269,8 @@ Keychain.tool = os.path.join(os.environ["HOME"], "Tools With Spaces", "security"
         name = "Fixture login"
         item_id = "0ea50145-a372-45ca-8270-a9cf30a7a4be"
         secret = "synthetic-lookup zażółć "
-        (self.home / "fixture-item.json").write_text(json.dumps(
-            {"id": item_id, "type": 1, "name": name, "login": {"password": secret}}))
+        saved = self.invoke(self.client, "save", name, data=secret.encode())
+        self.assertNotIn(secret.encode(), saved.stdout + saved.stderr)
         for args in ((name,), ("--id", item_id)):
             result = self.invoke(self.client, "lookup", *args)
             self.assertEqual((result.stdout, result.stderr), (secret.encode(), b""))

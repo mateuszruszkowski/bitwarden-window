@@ -71,7 +71,8 @@ elif cmd == "list":
         result = active
 elif cmd == "create":
     result = json.loads(base64.b64decode(sys.stdin.buffer.read()))
-    result["id"] = "fixture-item"
+    result["id"] = "0ea50145-a372-45ca-8270-a9cf30a7a4be"
+    result["reprompt"] = 0
     items.write_text(json.dumps(active + [result]))
     if state.get("lost_reply"):
         sys.exit(1)
@@ -544,12 +545,16 @@ class TestLookup(Fixture):
         self.configure(allow_lookup=True)
         self.user = self.principal()
         self.deadline = int(self.core.now()) + 600
-        self.item = {"name": "Alpha", "id": str(uuid4()), "type": 1, "login": {"password": SECRET}}
+        self.item = {"name": "Alpha", "id": str(uuid4()), "type": 1, "reprompt": 0, "login": {"password": SECRET}}
 
     def lookup(self, raw=b"name\nAlpha"):
         return self.core.lookup(TOKEN.decode(), self.user, raw, self.deadline)
 
     def test_requires_explicit_consent_at_unlock_and_request(self):
+        for first, last in (("false", "true"), ("true", "false")):
+            self.config.write_text(f'{{"allow_lookup": {first}, "allow_lookup": {last}}}')
+            with self.assertRaisesRegex(self.core.Failure, "^config$"):
+                self.principal()
         for invalid in (1, "true", None, []):
             self.configure(allow_lookup=invalid)
             with self.assertRaisesRegex(self.core.Failure, "^config$"):
@@ -595,7 +600,8 @@ class TestLookup(Fixture):
         status = self.state["status"]
         for change, code in (({"deletedDate": "today"}, "missing"), ({"archivedDate": "today"}, "missing"),
                              ({"type": 2}, "missing"), ({"name": "alpha"}, "missing"),
-                             ({"reprompt": 1}, "restricted"), ({"viewPassword": False}, "restricted"),
+                             ({"reprompt": 1}, "restricted"), ({"reprompt": None}, "restricted"),
+                             ({"viewPassword": False}, "restricted"), ({"login": {"password": None}}, "restricted"),
                              ({"login": {}}, "restricted"), ({"login": {"password": ""}}, "restricted"),
                              ({"id": SECRET}, "lookup_failed")):
             replies = [status, None, status, [{**self.item, **change}], status]
@@ -605,6 +611,26 @@ class TestLookup(Fixture):
         with patch.object(self.core, "native", side_effect=[status, None, status, self.item, status]):
             with self.assertRaisesRegex(self.core.Failure, "^lookup_failed$"):
                 self.lookup(f"id\n{uuid4()}".encode())
+        self.item.pop("reprompt")
+        with patch.object(self.core, "native", side_effect=[status, None, status, [self.item], status]):
+            with self.assertRaisesRegex(self.core.Failure, "^restricted$"):
+                self.lookup()
+
+    def test_closed_pipe_returns_one_fixed_error(self):
+        reader, writer = os.pipe()
+        os.close(reader)
+        with os.fdopen(writer, "wb") as stream:
+            result = subprocess.run([sys.executable, "-IB", "-c", """
+import runpy, sys
+core = runpy.run_path(sys.argv[1])
+deadline = int(core["now"]()) + 600
+try:
+    core["lookup_client"](["Alpha"], lambda _: f"password {deadline} 3\\nabc")
+except core["Failure"] as exc:
+    sys.exit(core["MESSAGES"][str(exc)])
+""", self.lib / "core.py"], stdout=stream, stderr=subprocess.PIPE, timeout=10)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stderr, (self.core.MESSAGES["service"] + "\n").encode())
 
     def test_client_rejects_truncation_wrong_kind_and_expiry_before_output(self):
         for args, reply, code in [
@@ -845,10 +871,12 @@ except g["core"].Failure as exc:
         self.open_window()
         name = "Fixture login"
         secret = SECRET + " zażółć "
-        first, second = str(uuid4()), str(uuid4())
-        item = {"id": first, "type": 1, "name": name, "login": {"password": secret}}
+        saved = self.cli("save", name, data=secret.encode())
+        self.assertEqual(saved.returncode, 0)
+        self.assertNotIn(SECRET.encode(), saved.stdout + saved.stderr)
         items = self.home / "items"
-        items.write_text(json.dumps([item]))
+        [item] = json.loads(items.read_text())
+        first, second = item["id"], str(uuid4())
         got = self.cli("lookup", name)
         self.assertEqual((got.returncode, got.stdout, got.stderr), (0, secret.encode(), b""))
 
