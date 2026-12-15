@@ -65,6 +65,16 @@ def launch(*args, check=True):
     return sp.run(["/bin/launchctl", *args], check=check, capture_output=True)
 
 
+def bootout(label):
+    target = f"{domain}/{label}"
+    launch("bootout", target)
+    deadline = time.monotonic() + 65
+    while launch("print", target, check=False).returncode == 0:
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f"Timed out waiting for launchd to remove {label}.")
+        time.sleep(0.05)
+
+
 def check_ownership():
     owned = (not lib.is_symlink() and not marker.is_symlink() and marker.is_file()
              and marker.read_bytes().rstrip(b"\n") == signature.rstrip(b"\n"))
@@ -154,7 +164,7 @@ def apply(stage, owned, loaded):
     targets = [mac, lib / "core.py", lib / "paths.json", marker, client, *map(plist, jobs)]
     try:
         for label in reversed(loaded):
-            launch("bootout", f"{domain}/{label}")
+            bootout(label)
             stopped.append(label)
         for target in targets:
             if os.path.lexists(target):
@@ -178,7 +188,7 @@ def apply(stage, owned, loaded):
     except BaseException:
         try:
             for label in reversed(started):
-                launch("bootout", f"{domain}/{label}")
+                bootout(label)
             for target in reversed(added):
                 target.rename(stage / target.name)
             for target in moved:

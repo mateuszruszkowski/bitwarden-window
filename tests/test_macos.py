@@ -158,6 +158,12 @@ Keychain.tool = os.path.join(os.environ["HOME"], "Tools With Spaces", "security"
         return result
 
     def test_lifecycle(self):
+        # Keep the launchd label occupied briefly after bootout returns.
+        broker = self.src / "osx/bw-window"
+        source = broker.read_text()
+        self.assertIn("def stop(signum, frame):", source)
+        broker.write_text(source.replace("def stop(signum, frame):",
+                                         "def stop(signum, frame):\n        time.sleep(0.4)"))
         self.client.parent.mkdir(parents=True)
         self.client.write_text("legacy client\n")
         self.invoke(self.install, success=False)
