@@ -1,4 +1,4 @@
-"""Shared operations for a local, one-hour Bitwarden CLI session."""
+"""Shared operations for a time-limited local Bitwarden CLI session."""
 
 import base64
 import hashlib
@@ -12,6 +12,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from typing import NamedTuple
 from urllib.parse import urlsplit
@@ -19,6 +20,8 @@ from urllib.parse import urlsplit
 HOME_DIR = Path(pwd.getpwuid(os.getuid()).pw_dir)
 RUNTIME_DIR = Path("/run/user") / str(os.getuid()) / "bw-window"
 WINDOW_SECONDS = 3600
+EXTENSION_SECONDS = {b"15": 900, b"30": 1800, b"60": 3600}
+MAX_WINDOW_SECONDS = 24 * 3600
 US_SERVER = "https://vault.bitwarden.com"
 # Bitwarden accepts about 3.6 KiB of plaintext in one encrypted password field.
 SECRET_LIMIT = 3072
@@ -36,6 +39,10 @@ MESSAGES = {
     "closed": "Bitwarden window closed or session unavailable.",
     "expired": "The authentication window expired.",
     "busy": "A Bitwarden window is already active or starting.",
+    "duration": "Choose an extension of 15, 30 or 60 minutes.",
+    "limit": "This extension would exceed 24 hours since unlock.",
+    "cancelled": "Window extension cancelled.",
+    "extension": "Could not confirm the window extension on this desktop.",
     "reconcile": "Recovery-note state is ambiguous. Reconcile the local escrow record and vault manually.",
     "relock": "A previous relock is unconfirmed. Run bw-window lock before unlocking again.",
     "fresh": "A fresh authentication timestamp is required.",
@@ -140,6 +147,94 @@ def fresh(value):
     if not 0 <= now() - stamp <= 30:
         raise Failure("fresh")
     return stamp
+
+
+class Window:
+    def __init__(self, stamp):
+        self.stamp = stamp
+        self.deadline = stamp + WINDOW_SECONDS
+        self.lock = threading.Lock()
+
+    def watch(self, wait_until, retire):
+        # A previous alarm can wake after an extension. Never disarm it while asking.
+        try:
+            while True:
+                with self.lock:
+                    deadline = self.deadline
+                    if now() >= deadline:
+                        return
+                wait_until(deadline)
+        finally:
+            retire()
+
+    def extend(self, token, user, minutes, confirm, notify=None):
+        if minutes not in EXTENSION_SECONDS:
+            raise Failure("duration")
+        previous = self.deadline
+        deadline = previous + EXTENSION_SECONDS[minutes]
+        requested = now()
+        if requested >= previous:
+            raise Failure("expired")
+        if deadline > self.stamp + MAX_WINDOW_SECONDS:
+            raise Failure("limit")
+        confirm(int(minutes))
+        confirmed = now()
+        if confirmed >= previous:
+            raise Failure("expired")
+        if confirmed - requested >= 60:
+            raise Failure("cancelled")
+        account(token, user)
+        with self.lock:
+            if now() >= previous:
+                raise Failure("expired")
+            if self.deadline != previous:
+                raise Failure("busy")
+            if notify:
+                notify(deadline)
+            if now() >= previous:
+                raise Failure("expired")
+            self.deadline = deadline
+        return f"extended {deadline}"
+
+
+def extend_client(args, request):
+    if len(args) != 1 or args[0].encode() not in EXTENSION_SECONDS:
+        raise Failure("duration")
+    reply = request(b"extend " + args[0].encode())
+    prefix, _, value = reply.partition(" ")
+    if prefix != "extended" or not value.isascii() or not value.isdecimal():
+        raise Failure("extension")
+    remaining = int(value) - now()
+    if remaining <= 0:
+        raise Failure("expired")
+    print(f"Bitwarden window extended; {int(remaining)} seconds remaining.")
+
+
+def check_shell_window(stamp, request):
+    if not stamp.isascii() or not stamp.isdecimal() or len(stamp) > 12:
+        raise Failure("closed")
+    response = request(f"active {stamp}".encode())
+    if not response.isascii() or not response.isdecimal() or now() >= int(response):
+        raise Failure("closed")
+
+
+def confirm_extension(command, env):
+    try:
+        result = subprocess.run(command, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        raise Failure("cancelled") from None
+    except OSError:
+        raise Failure("extension") from None
+    if sys.platform == "darwin":
+        if result.returncode == 0 and result.stdout == b"extend\n":
+            return
+        if result.returncode == 0 and result.stdout == b"cancel\n":
+            raise Failure("cancelled")
+    elif result.returncode == 0:
+        return
+    elif result.returncode == 1:
+        raise Failure("cancelled")
+    raise Failure("extension")
 
 
 class Settings(NamedTuple):

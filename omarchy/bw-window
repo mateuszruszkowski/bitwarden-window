@@ -48,17 +48,42 @@ def same_user(conn):
         raise core.Failure("service")
 
 
-def alarm(deadline):
+def wait_until(deadline):
     fd = os.timerfd_create(time.CLOCK_BOOTTIME)
-    os.timerfd_settime(fd, flags=os.TFD_TIMER_ABSTIME, initial=deadline)
+    try:
+        os.timerfd_settime(fd, flags=os.TFD_TIMER_ABSTIME, initial=deadline)
+        os.read(fd, 8)
+    finally:
+        os.close(fd)
 
-    def expire():
-        try:
-            os.read(fd, 8)
-        finally:
-            os._exit(0)  # systemd terminates the cgroup, then runs ExecStopPost.
 
-    threading.Thread(target=expire, daemon=True).start()
+def extend_runtime(deadline):
+    address = os.environ.get("NOTIFY_SOCKET", "")
+    if not address.startswith(("/", "@")):
+        raise core.Failure("extension")
+    if address.startswith("@"):
+        address = "\0" + address[1:]
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as notify:
+            notify.setblocking(False)
+            usec = math.ceil((deadline - core.now()) * 1_000_000)
+            notify.sendto(f"EXTEND_TIMEOUT_USEC={usec}".encode(), address)
+    except OSError:
+        raise core.Failure("extension") from None
+
+
+def confirm(minutes):
+    env = {key: os.environ[key] for key in ("LANG", "LC_MESSAGES", "WAYLAND_DISPLAY", "DISPLAY",
+                                            "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS") if key in os.environ}
+    if not (env.get("WAYLAND_DISPLAY") or env.get("DISPLAY")):
+        raise core.Failure("extension")
+    env.update(HOME=str(HOME), PATH="/usr/bin:/bin")
+    polish = env.get("LC_MESSAGES", env.get("LANG", "")).startswith("pl")
+    prompt = (f"Przedłużyć to okno Bitwarden o {minutes} min?" if polish else
+              f"Keep this Bitwarden window open for {minutes} extra minutes?")
+    core.confirm_extension(["/usr/bin/zenity", "--question", "--default-cancel", "--no-markup",
+                            "--title=Bitwarden Window", "--text=" + prompt,
+                            "--ok-label=" + ("Przedłuż" if polish else "Extend")], env)
 
 
 def validated_token(raw):
@@ -69,16 +94,16 @@ def validated_token(raw):
 
 
 def serve(stamp):
-    deadline = core.fresh(stamp) + core.WINDOW_SECONDS
-    alarm(deadline)
+    window = core.Window(core.fresh(stamp))
+    threading.Thread(target=window.watch, args=(wait_until, lambda: os._exit(0)), daemon=True).start()
 
     # After resume a request can run before the alarm thread gets scheduled.
     native = core.native
     def guarded_native(*args, **kwargs):
-        if core.now() >= deadline:
+        if core.now() >= window.deadline:
             raise core.Failure("expired")
         result = native(*args, **kwargs)
-        if core.now() >= deadline:
+        if core.now() >= window.deadline:
             raise core.Failure("expired")
         return result
     core.native = guarded_native
@@ -100,7 +125,7 @@ def serve(stamp):
         os.close(1)
         # Requests wait in the listen backlog until the optional keyring copy finishes.
         core.sync_keyring(token, user)
-        while core.now() < deadline:
+        while core.now() < window.deadline:
             conn, _ = listener.accept()
             with conn:
                 conn.settimeout(2)
@@ -111,16 +136,20 @@ def serve(stamp):
                     continue
                 try:
                     if cmd == b"status":
-                        response = f"open {deadline}"
+                        response = f"open {window.deadline}"
+                    elif cmd.startswith(b"active "):
+                        response = str(window.deadline) if cmd == f"active {window.stamp}".encode() else "closed"
+                    elif cmd.startswith(b"extend "):
+                        response = window.extend(token, user, cmd[7:], confirm, extend_runtime)
                     elif cmd == b"obsidian":
                         response = core.escrow(token, user)
                     elif cmd.startswith(b"save\n"):
                         response = core.save(token, user, cmd[5:])
                     elif cmd.startswith(b"lookup\n"):
-                        response = core.lookup(token, user, cmd[7:], deadline)
+                        response = core.lookup(token, user, cmd[7:], window.deadline)
                     else:
                         response = "service"
-                    if core.now() >= deadline:
+                    if core.now() >= window.deadline:
                         raise core.Failure("expired")
                 except core.Failure as exc:
                     response = str(exc)
@@ -206,6 +235,7 @@ def start(stamp, token):
     command = ["/usr/bin/systemd-run", "--user", "--quiet", "--collect", "--pipe",
                "--service-type=exec", "--expand-environment=no", "--unit=" + UNIT,
                "--property=UMask=0077", "--property=LimitCORE=0", "--property=KillMode=control-group",
+               "--property=NotifyAccess=main",
                "--property=UnsetEnvironment=BW_SESSION BW_PASSWORD BW_CLIENTSECRET PYTHONPATH LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT",
                "--property=TimeoutStopSec=115s", f"--property=RuntimeMaxSec={max(1, math.ceil(deadline - core.now()))}s",
                f'--property=ExecStopPost=/usr/bin/python3 -I "{program}" _relock',
@@ -285,6 +315,10 @@ def main(args):
         core.keyring_get(args[1])
     elif args[:1] == ["lookup"]:
         core.lookup_client(args[1:], exchange)
+    elif args[:1] == ["extend"]:
+        core.extend_client(args[1:], exchange)
+    elif len(args) == 2 and args[0] == "_active":
+        core.check_shell_window(args[1], exchange)
     elif args[:1] in (["upgrade"], ["update"]):
         upgrade = HOME / ".local/lib/bw-window/upgrade.py"
         os.execv(sys.executable, [sys.executable, "-I", str(upgrade), *args[1:]])
@@ -319,7 +353,7 @@ def main(args):
                 print("Bitwarden window closed.")
     else:
         print("Usage: bw-window {now|status|get NAME|lookup NAME|lookup --id UUID|lookup --ids NAME|"
-              "recovery-note|save NAME|lock|upgrade [TAG]|update [TAG]|start STAMP}", file=sys.stderr)
+              "recovery-note|save NAME|extend MINUTES|lock|upgrade [TAG]|update [TAG]|start STAMP}", file=sys.stderr)
         return 2
     return 0
 
@@ -329,6 +363,8 @@ if __name__ == "__main__":
         sys.exit(main(sys.argv[1:]))
     except core.Failure as exc:
         print(core.MESSAGES.get(str(exc), core.MESSAGES["service"]), file=sys.stderr)
+        if str(exc) == "cancelled":
+            sys.exit(5)
     except (OSError, ValueError, TypeError, subprocess.SubprocessError):
         print(core.MESSAGES["service"], file=sys.stderr)
     sys.exit(1)
