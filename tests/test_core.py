@@ -216,6 +216,90 @@ class Fixture(unittest.TestCase):
         return self.core.save(TOKEN.decode(), user, json.dumps(values).encode())
 
 
+class TestExtension(Fixture):
+    def setUp(self):
+        super().setUp()
+        self.user = self.principal()
+        self.window = self.core.Window(int(self.core.now()))
+
+    def test_only_confirmed_durations_add_to_the_current_deadline(self):
+        confirmed, notified = [], []
+        expected = self.window.deadline
+        for minutes in (15, 30, 60):
+            expected += minutes * 60
+            result = self.window.extend(TOKEN.decode(), self.user, str(minutes).encode(),
+                                        confirmed.append, notified.append)
+            self.assertEqual((self.window.deadline, result), (expected, f"extended {expected}"))
+            self.assertEqual(notified[-1], expected)
+        self.assertEqual(confirmed, [15, 30, 60])
+        self.assertEqual(set(self.calls()), {"status"})
+
+    def test_invalid_duration_cancel_and_failed_notification_keep_deadline(self):
+        before = self.window.deadline
+
+        def cancel(_):
+            raise self.core.Failure("cancelled")
+
+        for minutes in (b"", b"0", b"-15", b"015", b"1", b"60\n", b"30 60", b"1440"):
+            with self.assertRaisesRegex(self.core.Failure, "^duration$"):
+                self.window.extend(TOKEN.decode(), self.user, minutes, cancel)
+        with self.assertRaisesRegex(self.core.Failure, "^cancelled$"):
+            self.window.extend(TOKEN.decode(), self.user, b"15", cancel)
+        with self.assertRaisesRegex(self.core.Failure, "^cancelled$"):
+            self.window.extend(TOKEN.decode(), self.user, b"15", lambda _: None, cancel)
+        self.assertEqual(self.window.deadline, before)
+
+    def test_expiry_during_confirmation_cannot_reopen_window(self):
+        before = self.window.deadline
+        with patch.object(self.core, "now", side_effect=[before - 1, before]):
+            with self.assertRaisesRegex(self.core.Failure, "^expired$"):
+                self.window.extend(TOKEN.decode(), self.user, b"15", lambda _: None,
+                                   lambda _: self.fail("notified after expiry"))
+        self.assertEqual(self.window.deadline, before)
+
+    def test_denies_native_lock_and_excessive_total(self):
+        before = self.window.deadline
+        self.state["status"]["status"] = "locked"
+        self.save_state()
+        with self.assertRaisesRegex(self.core.Failure, "^auth$"):
+            self.window.extend(TOKEN.decode(), self.user, b"30", lambda _: None)
+        with patch.object(self.core, "MAX_WINDOW_SECONDS", 3600):
+            with self.assertRaisesRegex(self.core.Failure, "^limit$"):
+                self.window.extend(TOKEN.decode(), self.user, b"30", lambda _: self.fail("prompt"))
+        self.assertEqual(self.window.deadline, before)
+
+    def test_suspend_counts_against_confirmation_timeout(self):
+        start = self.window.stamp
+        before = self.window.deadline
+        with patch.object(self.core, "now", side_effect=[start, start + 60]):
+            with self.assertRaisesRegex(self.core.Failure, "^cancelled$"):
+                self.window.extend(TOKEN.decode(), self.user, b"15", lambda _: None)
+        self.assertEqual(self.window.deadline, before)
+
+    def test_failed_or_timed_out_confirmation_does_not_authorize(self):
+        with patch.object(subprocess, "run") as run:
+            run.side_effect = subprocess.TimeoutExpired("dialog", 60)
+            with self.assertRaisesRegex(self.core.Failure, "^cancelled$"):
+                self.core.confirm_extension(["dialog"], {})
+            run.side_effect = FileNotFoundError()
+            with self.assertRaisesRegex(self.core.Failure, "^extension$"):
+                self.core.confirm_extension(["dialog"], {})
+
+    def test_only_desktop_approval_succeeds(self):
+        for system, exit_code, stdout, error in [
+                ("darwin", 0, b"extend\n", None), ("darwin", 0, b"cancel\n", "cancelled"),
+                ("darwin", 0, b"", "extension"), ("darwin", 1, b"extend\n", "extension"),
+                ("linux", 0, b"", None), ("linux", 1, b"", "cancelled"), ("linux", 2, b"", "extension")]:
+            result = subprocess.CompletedProcess(["dialog"], exit_code, stdout, b"display warning")
+            with self.subTest(system=system, exit_code=exit_code), patch.object(sys, "platform", system), \
+                    patch.object(subprocess, "run", return_value=result):
+                if error:
+                    with self.assertRaisesRegex(self.core.Failure, "^" + error + "$"):
+                        self.core.confirm_extension(["dialog"], {})
+                else:
+                    self.core.confirm_extension(["dialog"], {})
+
+
 class TestCore(Fixture):
     def test_default_account_has_no_escrow_access(self):
         with patch.dict(os.environ, {"BW_PASSWORD": "decoy", "NODE_OPTIONS": "decoy",
@@ -808,7 +892,7 @@ class TestLinuxService(Fixture):
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
-import runpy, sys
+import os, runpy, sys
 with patch("pwd.getpwuid", return_value=SimpleNamespace(pw_dir={str(self.home)!r})):
     app = runpy.run_path({str(ROOT / 'omarchy/bw-window')!r})
 g = app["main"].__globals__
@@ -817,12 +901,22 @@ g["PROGRAM"] = Path(__file__)
 g["core"].RUNTIME_DIR = Path({str(self.runtime)!r})
 g["SOCKET"] = g["core"].RUNTIME_DIR / "control.sock"
 g["core"].SecretService.tool = {str(self.tools / 'secret-tool')!r}
+os.environ["WAYLAND_DISPLAY"] = "fixture-display"
+def confirm(command, env):
+    assert "BW_SESSION" not in env
+    assert command[0] == "/usr/bin/zenity" and "--default-cancel" in command
+    if not Path({str(self.home / 'approve')!r}).exists():
+        raise g["core"].Failure("cancelled")
+g["core"].confirm_extension = confirm
 short = Path({str(self.home / 'short')!r})
 if short.exists():
     g["core"].WINDOW_SECONDS = 5
+    g["core"].EXTENSION_SECONDS[b"15"] = 5
 try:
     sys.exit(g["main"](sys.argv[1:]))
 except g["core"].Failure as exc:
+    if str(exc) == "cancelled":
+        sys.exit(5)
     sys.exit(g["core"].MESSAGES[str(exc)])
 """)
         self.launcher.chmod(0o700)
@@ -864,6 +958,32 @@ except g["core"].Failure as exc:
         self.assertNotIn("create", self.calls())
         locked = self.cli("lock")
         self.assertEqual(locked.returncode, 0, locked.stderr)
+        self.assert_relocked()
+
+    def test_extend_survives_original_runtime_max_and_expires(self):
+        (self.home / "short").touch()
+        self.assertNotEqual(self.cli("extend", "15").returncode, 0)
+        stamp = self.open_window()
+        self.assertNotEqual(self.cli("_active", "0").returncode, 0)
+        self.assertEqual(self.cli("extend", "15").returncode, 5)
+        self.assertNotEqual(self.cli("extend", "90").returncode, 0)
+        (self.home / "approve").touch()
+        extended = self.cli("extend", "15")
+        self.assertEqual(extended.returncode, 0, extended.stderr)
+        self.assertNotIn(TOKEN, extended.stdout + extended.stderr)
+        time.sleep(5.2)
+        self.assertEqual(self.cli("status").returncode, 0)
+        self.assertEqual(self.cli("_active", stamp).returncode, 0)
+        self.assert_relocked()
+        self.assertNotEqual(self.cli("_active", stamp).returncode, 0)
+        self.assertNotEqual(self.cli("extend", "15").returncode, 0)
+
+    def test_lock_after_extend(self):
+        self.open_window()
+        (self.home / "approve").touch()
+        self.assertEqual(self.cli("extend", "60").returncode, 0)
+        self.assertRegex(self.cli("status").stdout, rb"71\d\d seconds remaining")
+        self.assertEqual(self.cli("lock").returncode, 0)
         self.assert_relocked()
 
     def test_lookup_reads_only_while_open(self):

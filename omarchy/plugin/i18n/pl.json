@@ -1,4 +1,7 @@
 {
   "unlock": "Kliknij, aby odblokować Bitwarden CLI",
+  "extend": "Przedłuż dostęp do Bitwarden",
+  "addMinutes": "+%1 min",
+  "extendFailed": "Nie udało się przedłużyć dostępu do Bitwarden.",
   "remaining": "Automatyczna blokada za %1 min"
 }

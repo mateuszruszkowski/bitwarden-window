@@ -5,6 +5,7 @@ enum WindowError: String, Error {
     case busy = "An unlock is already in progress."
     case unavailable = "The Bitwarden window service is unavailable."
     case authentication = "Unlock failed. Check your master password and CLI login."
+    case extensionFailed = "Could not extend the Bitwarden window."
     case clock = "Could not read the authentication clock."
     case timeout = "The operation timed out."
 }
@@ -109,9 +110,15 @@ struct WindowClient {
         let prefix = "Bitwarden window open; "
         let suffix = " seconds remaining."
         guard code == 0, line.hasPrefix(prefix), line.hasSuffix(suffix),
-              let seconds = Int(line.dropFirst(prefix.count).dropLast(suffix.count)), (0...3600).contains(seconds)
+              let seconds = Int(line.dropFirst(prefix.count).dropLast(suffix.count)), (0...86_400).contains(seconds)
         else { throw WindowError.unavailable }
         return seconds
+    }
+
+    func extend(minutes: Int) throws {
+        let (code, _) = try run(broker, ["extend", String(minutes)], timeout: 150)
+        // The broker asks for confirmation. Cancellation needs no further UI.
+        guard code == 0 || code == 5 else { throw WindowError.extensionFailed }
     }
 
     func unlock(password: Data, holding lock: AuthLock) throws {
@@ -148,12 +155,14 @@ struct WindowClient {
 @MainActor
 final class MenuApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let client = WindowClient(home: URL(fileURLWithPath: ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()))
-    private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    private lazy var item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private var deadline: ContinuousClock.Instant?
     private var generation = 0
+    private var suspended = false
     private var poll: Task<Void, Never>?
     private var preparing = false
     private var starting = false
+    private var extending = false
     private var errorText: String?
     private var panel: NSPanel?
     private var field: NSSecureTextField?
@@ -185,7 +194,7 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let seconds = remaining.map { max(0, Int($0.seconds) + ($0.attoseconds > 0 ? 1 : 0)) } ?? 0
         let open = seconds > 0
         let title = open ? "BW \((seconds + 59) / 60) min" : "BW"
-        let hint = errorText ?? (starting ? "Unlocking…" :
+        let hint = errorText ?? (extending ? "Extending…" : starting ? "Unlocking…" :
             (open ? "Locks in \((seconds + 59) / 60) min" : "Unlock Bitwarden for one hour"))
         if let button = item.button {
             button.title = title
@@ -204,7 +213,7 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     @objc private func refresh(_ timer: Timer? = nil) {
-        guard poll == nil else { return }
+        guard !suspended, poll == nil else { return }
         let requested = ContinuousClock.now
         poll = Task { [client] in
             let result = await Task.detached { Result { try client.status() } }.value
@@ -220,17 +229,23 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
-    @objc private func suspend(_ note: Notification) {
-        generation += 1
-        closePrompt()
+    private func cancelPoll() {
         poll?.cancel()
         poll = nil
+    }
+
+    @objc private func suspend(_ note: Notification) {
+        suspended = true
+        generation += 1
+        closePrompt()
+        cancelPoll()
         deadline = nil
         render()
     }
 
     @objc private func resume(_ note: Notification) {
         suspend(note)
+        suspended = false
         refresh()
     }
 
@@ -240,25 +255,26 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
             panel.makeKeyAndOrderFront(nil)
             return
         }
-        guard !preparing, !starting else { return }
+        guard !suspended, !preparing, !starting, !extending else { return }
         preparing = true
         let current = generation
+        let requested = ContinuousClock.now
         Task { [client] in
             defer { preparing = false }
             do {
                 let (lock, seconds) = try await Task.detached {
                     let lock = try AuthLock(home: client.home)
-                    return (lock, try client.status())
+                    let seconds = try client.status()
+                    return (seconds == nil ? lock : nil, seconds)
                 }.value
                 guard current == generation else { return }
+                cancelPoll()
+                errorText = nil
+                deadline = seconds.map { requested.advanced(by: .seconds($0)) }
+                render()
                 if let seconds {
-                    deadline = .now.advanced(by: .seconds(seconds))
-                    render()
-                    showInfo(errorText ?? "Locks in \((seconds + 59) / 60) min")
-                } else {
-                    errorText = nil
-                    deadline = nil
-                    render()
+                    show(openMenu(seconds: seconds))
+                } else if let lock {
                     prompt(holding: lock)
                 }
             } catch {
@@ -267,10 +283,39 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
-    private func showInfo(_ text: String) {
-        guard let button = item.button else { return }
+    func openMenu(seconds: Int) -> NSMenu {
         let menu = NSMenu()
-        menu.addItem(withTitle: text, action: nil, keyEquivalent: "")
+        menu.addItem(withTitle: "Locks in \((seconds + 59) / 60) min", action: nil, keyEquivalent: "")
+        menu.addItem(.separator())
+        for minutes in [15, 30, 60] {
+            let choice = menu.addItem(withTitle: "Extend by \(minutes) min", action: #selector(extend(_:)), keyEquivalent: "")
+            choice.target = self
+            choice.tag = minutes
+            choice.representedObject = generation
+        }
+        return menu
+    }
+
+    @objc private func extend(_ sender: NSMenuItem) {
+        guard !suspended, !extending, !starting, panel == nil, let deadline, deadline > .now,
+              sender.representedObject as? Int == generation else { return }
+        extending = true
+        render()
+        let current = generation
+        let minutes = sender.tag
+        let operation = Task.detached { [client] in try client.extend(minutes: minutes) }
+        Task {
+            let result = await operation.result
+            extending = false
+            cancelPoll()
+            refresh()
+            render()
+            if case .failure = result, current == generation { showError(WindowError.extensionFailed) }
+        }
+    }
+
+    private func show(_ menu: NSMenu) {
+        guard let button = item.button else { return }
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.minY), in: button)
     }
 
@@ -278,7 +323,9 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let message = (error as? WindowError ?? .unavailable).rawValue
         errorText = message
         render()
-        showInfo(message)
+        let menu = NSMenu()
+        menu.addItem(withTitle: message, action: nil, keyEquivalent: "")
+        show(menu)
     }
 
     private func prompt(holding lock: AuthLock) {
@@ -331,8 +378,7 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         Task {
             let result = await operation.result
             starting = false
-            poll?.cancel()
-            poll = nil
+            cancelPoll()
             refresh()
             if case .failure(let error) = result, current == generation { showError(error) }
         }

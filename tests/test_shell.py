@@ -24,7 +24,8 @@ class ShellTest(unittest.TestCase):
                 lib.mkdir(parents=True)
                 for file, body in [
                     (bindir / "bw-unlock", "printf '100 fixture-only'"),
-                    (bindir / "bw-window", 'cat "$HOME/time"'),
+                    (bindir / "bw-window", 'if [ "$1" = lock ]; then touch "$HOME/locked"; exit; fi\n'
+                                           'test "$1" = _active && test "$2" = "$(cat "$HOME/stamp")"'),
                     (lib / "native-bw", 'test "$BW_SESSION" = fixture-only'),
                 ]:
                     file.write_text("#!/bin/sh\n" + body + "\n")
@@ -35,11 +36,15 @@ class ShellTest(unittest.TestCase):
 set -e
 . "$1"
 bw-unlock
-echo 102 > "$HOME/time"
+echo 100 > "$HOME/stamp"
 bw status
 if env | grep -Eq 'fixture-only|^BW_SESSION='; then exit 3; fi
-echo 3700 > "$HOME/time"
+echo 101 > "$HOME/stamp"
 if bw status; then exit 4; fi
+test -z "${__bw_window_key+x}"
+bw-unlock
+bw lock
+test -f "$HOME/locked"
 test -z "${__bw_window_key+x}"
 """
                     check = subprocess.run([exe, "-c", command, "check", SOURCE], stdin=slave,

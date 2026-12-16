@@ -4,7 +4,7 @@
   "name": "Bitwarden Window",
   "version": "0.8.1",
   "author": "Bitwarden Window contributors",
-  "description": "A one-hour Bitwarden CLI window with a countdown in the bar",
+  "description": "Bitwarden CLI access with a countdown and extension options in the bar",
   "kinds": [
     "bar-widget"
   ],

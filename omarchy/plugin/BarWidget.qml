@@ -16,6 +16,8 @@ BarWidget {
     property double lastProbeMs: 0
     property Item clickedWidget: null
     property bool popupOpen: false
+    readonly property string client: Quickshell.env("HOME") + "/.local/bin/bw-window"
+    readonly property bool busy: status.running || unlock.running || extension.running
     readonly property int minutes: Math.ceil(Math.max(0, deadlineMs - nowMs) / 60000)
     readonly property string minuteText: Commons.I18n.formatNumber(minutes)
 
@@ -41,7 +43,7 @@ BarWidget {
     }
 
     function probe(clicked, force) {
-        if (unlock.running) return
+        if (unlock.running || extension.running) return
         if (clicked) clickedWidget = clicked
         const elapsed = Date.now() - lastProbeMs
         if (status.running || (!force && elapsed >= 0 && elapsed < 30000)) return
@@ -50,10 +52,10 @@ BarWidget {
     }
 
     function acceptStatus(code, normalExit) {
-        const statusLine = output.text.trim().split(/\r?\n/, 1)[0]
-        const match = normalExit && code === 0 && /^Bitwarden window open; (\d{1,4}) seconds remaining\.$/.exec(statusLine)
+        const statusLine = output.text.split(/\r?\n/, 1)[0].trim()
+        const match = normalExit && code === 0 && /^Bitwarden window open; (\d{1,5}) seconds remaining\.$/.exec(statusLine)
         const now = Date.now()
-        const deadline = match && Number(match[1]) <= 3600 ? now + Math.max(1, Number(match[1])) * 1000 : 0
+        const deadline = match && Number(match[1]) <= 86400 ? now + Math.max(1, Number(match[1])) * 1000 : 0
         for (const widget of widgets()) {
             widget.nowMs = now
             widget.deadlineMs = deadline
@@ -64,6 +66,14 @@ BarWidget {
         if (!clicked) return
         if (deadline) clicked.popupOpen = !clicked.popupOpen
         else unlock.running = true
+    }
+
+    function extendWindow(extraMinutes) {
+        if (busy || !minutes) return
+        // Release the popup's focus grab before the broker asks for confirmation.
+        for (const widget of widgets()) widget.close()
+        extension.command = [client, "extend", String(extraMinutes)]
+        extension.running = true
     }
 
     Timer {
@@ -95,10 +105,21 @@ BarWidget {
 
     Process {
         id: status
-        command: [Quickshell.env("HOME") + "/.local/bin/bw-window", "status"]
+        command: [root.client, "status"]
         stdout: StdioCollector { id: output; waitForEnd: true }
         stderr: StdioCollector {}
         onExited: (code, exitStatus) => root.acceptStatus(code, exitStatus === 0)
+    }
+
+    Process {
+        id: extension
+        stdout: StdioCollector {}
+        stderr: StdioCollector {}
+        onExited: (code, exitStatus) => {
+            if (exitStatus !== 0 || (code !== 0 && code !== 5))
+                Quickshell.execDetached(["omarchy-notification-send", "Bitwarden Window", strings.t("extendFailed")])
+            Qt.callLater(() => root.widgets()[0].probe(null, true))
+        }
     }
 
     Process {
@@ -127,7 +148,7 @@ BarWidget {
         bar: root.bar
         owner: root
         open: root.popupOpen && root.minutes > 0
-        contentWidth: popup.fittedContentWidth(Style.space(250))
+        contentWidth: popup.fittedContentWidth(Style.space(310))
         contentHeight: popup.fittedContentHeight(column.implicitHeight)
 
         Column {
@@ -136,8 +157,10 @@ BarWidget {
             spacing: Style.space(6)
 
             Text {
+                width: parent.width
+                wrapMode: Text.WordWrap
                 textFormat: Text.PlainText
-                text: "Bitwarden CLI"
+                text: strings.t("extend")
                 color: Commons.Color.popups.text
                 font.family: Style.font.family
                 font.pixelSize: Style.font.subtitle
@@ -151,6 +174,24 @@ BarWidget {
                 color: Commons.Color.popups.text
                 font.family: Style.font.family
                 font.pixelSize: Style.font.body
+            }
+            Row {
+                id: choices
+                width: parent.width
+                spacing: Style.space(6)
+                enabled: !root.widgets()[0].busy
+
+                Repeater {
+                    model: [15, 30, 60]
+                    delegate: Button {
+                        required property int modelData
+                        width: (choices.width - 2 * choices.spacing) / 3
+                        bordered: true
+                        foreground: Commons.Color.popups.text
+                        text: strings.t("addMinutes").arg(Commons.I18n.formatNumber(modelData))
+                        onClicked: root.widgets()[0].extendWindow(modelData)
+                    }
+                }
             }
         }
     }

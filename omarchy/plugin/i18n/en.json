@@ -1,4 +1,7 @@
 {
   "unlock": "Click to unlock Bitwarden CLI",
+  "extend": "Extend Bitwarden access",
+  "addMinutes": "+%1 min",
+  "extendFailed": "Could not extend Bitwarden access.",
   "remaining": "Automatic lock in %1 min"
 }
