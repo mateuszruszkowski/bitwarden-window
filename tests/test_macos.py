@@ -42,6 +42,8 @@ cmd = args.pop(0)
 assert os.environ.get("BW_SESSION") not in sys.argv
 with (home / "calls").open("a") as stream:
     print(cmd, file=stream)
+with (home / "argv").open("a") as stream:
+    print(json.dumps(sys.argv), file=stream)
 if cmd == "unlock":
     assert args == ["--passwordfile", "/dev/stdin", "--raw"]
     assert "BW_SESSION" not in os.environ
@@ -59,12 +61,15 @@ elif cmd == "list":
     print("[]" if not note.exists() or "--archived" in args or "--trash" in args else "[" + note.read_text() + "]")
 elif cmd == "create":
     item = json.loads(base64.b64decode(sys.stdin.buffer.read()))
-    item["id"] = "fixture"
+    item["id"] = "0ea50145-a372-45ca-8270-a9cf30a7a4be"
+    item["reprompt"] = 0
     with (home / "fixture-item.json").open("x") as out:
         json.dump(item, out)
     print(json.dumps(item))
-elif cmd == "get" and args == ["item", "fixture"]:
-    print((home / "fixture-item.json").read_text())
+elif cmd == "get":
+    item = json.loads((home / "fixture-item.json").read_text())
+    assert args == ["item", item["id"]]
+    print(json.dumps(item))
 else:
     sys.exit(2)
 """
@@ -154,6 +159,12 @@ Keychain.tool = os.path.join(os.environ["HOME"], "Tools With Spaces", "security"
         return result
 
     def test_lifecycle(self):
+        # Keep the launchd label occupied briefly after bootout returns.
+        broker = self.src / "osx/bw-window"
+        source = broker.read_text()
+        self.assertIn("def stop(signum, frame):", source)
+        broker.write_text(source.replace("def stop(signum, frame):",
+                                         "def stop(signum, frame):\n        time.sleep(0.4)"))
         self.client.parent.mkdir(parents=True)
         self.client.write_text("legacy client\n")
         self.invoke(self.install, success=False)
@@ -249,6 +260,29 @@ Keychain.tool = os.path.join(os.environ["HOME"], "Tools With Spaces", "security"
                                                      success=False).stderr)
         self.invoke(self.client, "status")
         self.invoke(self.client, "lock")
+        self.invoke(self.uninstall)
+
+    def test_lookup_reads_only_while_open(self):
+        self.config.write_text(json.dumps({"server_url": "https://fixture.invalid", "allow_lookup": True}))
+        self.invoke(self.install)
+        self.invoke(self.menu, "--test-unlock", data=self.password)
+        name = "Fixture login"
+        item_id = "0ea50145-a372-45ca-8270-a9cf30a7a4be"
+        secret = "synthetic-lookup zażółć "
+        saved = self.invoke(self.client, "save", name, data=secret.encode())
+        self.assertNotIn(secret.encode(), saved.stdout + saved.stderr)
+        for args in ((name,), ("--id", item_id)):
+            result = self.invoke(self.client, "lookup", *args)
+            self.assertEqual((result.stdout, result.stderr), (secret.encode(), b""))
+        ids = self.invoke(self.client, "lookup", "--ids", name)
+        self.assertEqual((ids.stdout, ids.stderr), ((item_id + "\n").encode(), b""))
+        failed = self.invoke(self.client, "get", name, success=False)
+        self.assertEqual(failed.stdout, b"")
+        self.invoke(self.client, "lock")
+        closed = self.invoke(self.client, "lookup", name, success=False)
+        self.assertEqual(closed.stdout, b"")
+        self.assertNotIn(b"synthetic-lookup", failed.stderr + closed.stderr + (self.home / "argv").read_bytes())
+        self.assertFalse((self.home / "keyring-store").exists())
         self.invoke(self.uninstall)
 
     def test_keyring_copy_outlives_the_window(self):

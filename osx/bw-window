@@ -130,6 +130,8 @@ class Broker:
         self.check_deadline()
         if command == b"save":
             return core.save(self.token, self.user, raw)
+        if command == b"lookup":
+            return core.lookup(self.token, self.user, raw, self.deadline)
         return core.escrow(self.token, self.user)
 
     def handle(self, conn, saturated=False):
@@ -157,7 +159,7 @@ class Broker:
                 conn.sendall(b"waiting" if previous == self.generation else b"locked")
                 return
             starting = data.startswith(b"start ") and b"\n" in data
-            if not starting and not saving and data != b"obsidian":
+            if not starting and not saving and not data.startswith(b"lookup\n") and data != b"obsidian":
                 conn.sendall(b"service")
                 return
             if saturated or (starting and self.deadline):
@@ -260,7 +262,10 @@ def request(data):
             same_user(client)
             client.sendall(data)
             client.shutdown(socket.SHUT_WR)
-            reply = receive(client, 72, 240).decode("ascii")
+            if data.startswith(b"lookup\n"):
+                reply = receive(client, core.LOOKUP_LIMIT + 64, 240).decode()
+            else:
+                reply = receive(client, 72, 240).decode("ascii")
     except (FileNotFoundError, ConnectionRefusedError, ConnectionResetError, BrokenPipeError):
         raise Offline("service") from None
     if not reply:
@@ -333,11 +338,14 @@ def main(args):
                 print(summary)
     elif len(args) == 2 and args[0] == "get":
         core.keyring_get(args[1])
+    elif args[:1] == ["lookup"]:
+        core.lookup_client(args[1:], request)
     elif args[:1] in (["upgrade"], ["update"]):
         upgrade = HOME / ".local/lib/bw-window/upgrade.py"
         os.execv(sys.executable, [sys.executable, "-I", str(upgrade), *args[1:]])
     else:
-        print("Usage: bw-window {now|status|get NAME|recovery-note|save NAME|lock|upgrade [TAG]|update [TAG]|start STAMP}", file=sys.stderr)
+        print("Usage: bw-window {now|status|get NAME|lookup NAME|lookup --id UUID|lookup --ids NAME|"
+              "recovery-note|save NAME|lock|upgrade [TAG]|update [TAG]|start STAMP}", file=sys.stderr)
         return 2
     return 0
 
