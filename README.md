@@ -65,7 +65,7 @@ Installation records the selected CLI executable, profile directory (`BITWARDENC
 2. Enter your master password locally. The badge changes to a countdown such as **BW 59 min**.
 3. In a different terminal on the same computer, run `~/.local/bin/bw-window status`. It reports the seconds left on that computer's timer.
 
-**Why does `bw status` say `locked` while the badge shows time left?** The badge and `bw-window status` show the window timer. `bw status` checks the full CLI session in your current shell. New terminals do not inherit the session opened from the menu. You can use `bw-window` commands without unlocking again. For full `bw` access, [start the window in that terminal](#use-the-full-cli-in-one-terminal).
+**Why does `bw status` say `locked` while the badge shows time left?** The badge and `bw-window status` show the window timer. `bw status` checks the full CLI session in your current shell. New terminals do not inherit the session opened from the menu. While that session is valid, you can use the enabled `bw-window` commands without unlocking again. Running `bw lock` can invalidate the session while the timer keeps counting down. For full `bw` access, [start the window in that terminal](#use-the-full-cli-in-one-terminal).
 
 Run `~/.local/bin/bw-window lock` to close the window early.
 
