@@ -63,7 +63,9 @@ Installation records the selected CLI executable, profile directory (`BITWARDENC
 
 1. Click **BW**, or run `~/.local/bin/bw-unlock` in an interactive terminal.
 2. Enter your master password locally. The badge changes to a countdown such as **BW 59 min**.
-3. In a different terminal on the same computer, run `~/.local/bin/bw-window status`. It reports the seconds remaining in the local lease. The recovery-note operation also checks the actual vault session. Each computer has its own timer.
+3. In a different terminal on the same computer, run `~/.local/bin/bw-window status`. It reports the seconds left on that computer's timer.
+
+**Why does `bw status` say `locked` while the badge shows time left?** The badge and `bw-window status` show the window timer. `bw status` checks the full CLI session in your current shell. New terminals do not inherit the session opened from the menu. You can use `bw-window` commands without unlocking again. For full `bw` access, [start the window in that terminal](#use-the-full-cli-in-one-terminal).
 
 Run `~/.local/bin/bw-window lock` to close the window early.
 
@@ -77,7 +79,7 @@ This feature requires a build newer than v0.8.1. Install the reviewed checkout w
 
 ### Use the full CLI in one terminal
 
-Run these commands **before opening the window**. If the menu already opened a window, wait for expiry or close it first.
+Run these commands **before opening the window**. If you already load the helper in your shell profile, run just `bw-unlock`. If the window is open, wait for it to expire. Closing it early also locks other CLI sessions on that profile.
 
 ```sh
 . "$HOME/.local/lib/bw-window/shell.sh"

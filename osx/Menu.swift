@@ -154,6 +154,8 @@ struct WindowClient {
 
 @MainActor
 final class MenuApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
+    private let openPrompt = "Open Bitwarden Window for 1 hour"
+    private let sessionHint = "New terminals do not inherit the bw session."
     private let client = WindowClient(home: URL(fileURLWithPath: ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()))
     private lazy var item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private var deadline: ContinuousClock.Instant?
@@ -189,13 +191,17 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
+    private func countdown(seconds: Int) -> String {
+        "Bitwarden window closes in \((seconds + 59) / 60) min"
+    }
+
     private func render() {
         let remaining = deadline.map { ContinuousClock.now.duration(to: $0).components }
         let seconds = remaining.map { max(0, Int($0.seconds) + ($0.attoseconds > 0 ? 1 : 0)) } ?? 0
         let open = seconds > 0
         let title = open ? "BW \((seconds + 59) / 60) min" : "BW"
         let hint = errorText ?? (extending ? "Extending…" : starting ? "Unlocking…" :
-            (open ? "Locks in \((seconds + 59) / 60) min" : "Unlock Bitwarden for one hour"))
+            (open ? "\(countdown(seconds: seconds)). \(sessionHint)" : openPrompt))
         if let button = item.button {
             button.title = title
             button.image = NSImage(systemSymbolName: open ? "lock.open" : "lock", accessibilityDescription: nil)
@@ -285,7 +291,8 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func openMenu(seconds: Int) -> NSMenu {
         let menu = NSMenu()
-        menu.addItem(withTitle: "Locks in \((seconds + 59) / 60) min", action: nil, keyEquivalent: "")
+        menu.addItem(withTitle: countdown(seconds: seconds), action: nil, keyEquivalent: "")
+        menu.addItem(withTitle: sessionHint, action: nil, keyEquivalent: "")
         menu.addItem(.separator())
         for minutes in [15, 30, 60] {
             let choice = menu.addItem(withTitle: "Extend by \(minutes) min", action: #selector(extend(_:)), keyEquivalent: "")
@@ -331,7 +338,7 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func prompt(holding lock: AuthLock) {
         let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 320, height: 100),
                             styleMask: [.titled, .closable], backing: .buffered, defer: false)
-        panel.title = "Unlock Bitwarden for one hour"
+        panel.title = openPrompt
         panel.isReleasedWhenClosed = false
         panel.isRestorable = false
         panel.delegate = self
