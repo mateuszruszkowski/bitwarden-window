@@ -85,12 +85,16 @@ if CommandLine.arguments.dropFirst() == ["--test-unlock"] {
     let client = WindowClient(home: home)
     let delegate = MenuApp()
     let items = delegate.openMenu(seconds: 3661).items
-    guard items.count == 5, items[0].title == "Locks in 62 min", items[1].isSeparatorItem,
-          items.dropFirst(2).map({ $0.tag }) == [15, 30, 60],
-          items.dropFirst(2).allSatisfy({ $0.target === delegate && $0.action == NSSelectorFromString("extend:") })
-    else { exit(2) }
+    guard items.count == 6, items[0].title == "Bitwarden window closes in 62 min",
+          items[1].title == "New terminals do not inherit the bw session.", items[1].action == nil,
+          items[2].isSeparatorItem, items.dropFirst(3).map({ $0.tag }) == [15, 30, 60],
+          items.dropFirst(3).allSatisfy({ $0.target === delegate && $0.action == NSSelectorFromString("extend:") })
+    else {
+        FileHandle.standardError.write(Data("Unexpected window scope or extension choices\\n".utf8))
+        exit(2)
+    }
     do {
-        try client.extend(minutes: items[2].tag)
+        try client.extend(minutes: items[3].tag)
         guard try client.status() != nil else { exit(3) }
     } catch { exit(1) }
 } else {
