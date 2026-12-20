@@ -80,6 +80,19 @@ if CommandLine.arguments.dropFirst() == ["--test-unlock"] {
     do {
         try WindowClient(home: home).unlock(password: password, holding: AuthLock(home: home))
     } catch { exit(1) }
+} else if CommandLine.arguments.dropFirst() == ["--test-extend"] {
+    let home = URL(fileURLWithPath: ProcessInfo.processInfo.environment["HOME"]!)
+    let client = WindowClient(home: home)
+    let delegate = MenuApp()
+    let items = delegate.openMenu(seconds: 3661).items
+    guard items.count == 5, items[0].title == "Locks in 62 min", items[1].isSeparatorItem,
+          items.dropFirst(2).map({ $0.tag }) == [15, 30, 60],
+          items.dropFirst(2).allSatisfy({ $0.target === delegate && $0.action == NSSelectorFromString("extend:") })
+    else { exit(2) }
+    do {
+        try client.extend(minutes: items[2].tag)
+        guard try client.status() != nil else { exit(3) }
+    } catch { exit(1) }
 } else {
     dispatchMain()
 }
@@ -112,6 +125,10 @@ with patch("pwd.getpwuid", return_value=SimpleNamespace(pw_dir=os.environ["HOME"
     exec(compile({core!r}, __file__, "exec"))
 assert str(BW) == os.path.join(os.environ["HOME"], "Tools With Spaces", "bw")
 Keychain.tool = os.path.join(os.environ["HOME"], "Tools With Spaces", "security")
+def confirm_extension(command, env):
+    assert command[0] == "/usr/bin/osascript" and "BW_SESSION" not in env
+    if not (HOME_DIR / "approve").exists():
+        raise Failure("cancelled")
 '''
         (self.src / "lib/core.py").write_text(fixture)
         self.base = "org.bitwardenwindow.test." + root.name
@@ -330,6 +347,37 @@ Keychain.tool = os.path.join(os.environ["HOME"], "Tools With Spaces", "security"
         self.invoke(self.install)
         self.invoke(self.menu, "--test-unlock", data=self.password)
         self.wait_for_locks(2)
+        self.assertEqual(self.invoke(self.client, "status", success=False).returncode, 1)
+
+    def test_extend_from_menu_and_lock(self):
+        self.invoke(self.install)
+        self.invoke(self.client, "extend", "15", success=False)
+        self.invoke(self.menu, "--test-unlock", data=self.password)
+        self.assertEqual(self.invoke(self.client, "extend", "15", success=False).returncode, 5)
+        self.invoke(self.menu, "--test-extend")
+        self.assertRegex(self.invoke(self.client, "status").stdout, rb"35\d\d seconds remaining")
+        (self.home / "approve").touch()
+        self.invoke(self.menu, "--test-extend")
+        self.assertRegex(self.invoke(self.client, "status").stdout, rb"44\d\d seconds remaining")
+        self.assertEqual((self.home / "calls").read_text().split().count("unlock"), 1)
+        self.invoke(self.client, "lock")
+        self.invoke(self.client, "extend", "60", success=False)
+        self.assertEqual(self.invoke(self.client, "status", success=False).returncode, 1)
+
+    def test_extended_window_relocks_at_new_deadline(self):
+        with (self.src / "lib/core.py").open("a") as fixture:
+            fixture.write("\nWINDOW_SECONDS = 5\nEXTENSION_SECONDS[b'15'] = 5\n")
+        (self.home / "approve").touch()
+        self.invoke(self.install)
+        stamp = self.invoke(self.client, "now").stdout.strip()
+        self.invoke(self.client, "start", stamp, data=self.token)
+        self.invoke(self.client, "_active", "0", success=False)
+        self.invoke(self.client, "extend", "15")
+        time.sleep(5.2)
+        self.invoke(self.client, "_active", stamp)
+        self.invoke(self.client, "status")
+        self.wait_for_locks(2)
+        self.invoke(self.client, "_active", stamp, success=False)
         self.assertEqual(self.invoke(self.client, "status", success=False).returncode, 1)
 
 

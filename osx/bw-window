@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Foreground launchd broker and same-user socket client for a one-hour Bitwarden window."""
 
+from contextlib import closing
 import ctypes
 import fcntl
 import importlib.util
@@ -42,21 +43,24 @@ def now():
 core.now = now
 
 
-def arm_expiry(deadline, retire):
+def wait_until(deadline):
     # Darwin sys/event.h: absolute mach ticks, continuous through sleep, minimal coalescing.
     ticks = deadline * 1_000_000_000 * denom // numer
     timer = select.kevent(1, filter=select.KQ_FILTER_TIMER, flags=select.KQ_EV_ADD,
                           fflags=0x08 | 0x100 | 0x80 | 0x20, data=ticks)
-    queue = select.kqueue()
-    queue.control([timer], 0, 0)
+    with closing(select.kqueue()) as queue:
+        queue.control([timer], 1, None)
 
-    def expire():
-        try:
-            queue.control(None, 1, None)
-        finally:
-            retire(1)  # launchd kills in-flight bw and restarts with an unconditional lock.
 
-    threading.Thread(target=expire, daemon=True).start()
+def confirm(minutes):
+    script = f'''try
+        display dialog "Keep this Bitwarden window open for {minutes} extra minutes?" with title "Bitwarden Window" buttons {{"Cancel", "Extend"}} default button "Cancel" cancel button "Cancel"
+        return "extend"
+    on error number -128
+        return "cancel"
+    end try'''
+    core.confirm_extension(["/usr/bin/osascript", "-e", script],
+                           {"HOME": str(HOME), "PATH": "/usr/bin:/bin"})
 
 
 def same_user(conn):
@@ -86,7 +90,7 @@ class Broker:
         self.generation = secrets.token_hex(16)
         self.operation = threading.Lock()
         self.token = self.user = None
-        self.deadline = 0
+        self.window = None
         self.stopping = False
         native = core.native
 
@@ -98,6 +102,10 @@ class Broker:
             return result
 
         core.native = native_in_window
+
+    @property
+    def deadline(self):
+        return self.window.deadline if self.window else 0
 
     def retire(self, code):
         # A concurrent timer or disconnected client must let SIGTERM finish relocking.
@@ -120,14 +128,17 @@ class Broker:
             raw = raw.rstrip(b"\r\n")
             if not 0 < len(raw) <= 1024 or not all(32 < c < 127 for c in raw):
                 raise core.Failure("auth")
-            self.deadline = stamp + core.WINDOW_SECONDS
-            arm_expiry(self.deadline, self.retire)
+            self.window = core.Window(stamp)
+            threading.Thread(target=self.window.watch, args=(wait_until, lambda: self.retire(1)),
+                             daemon=True).start()
             self.token = raw.decode("ascii")
             self.user = core.account(self.token)
             return f"open {self.deadline}"
         if not self.token:
             raise core.Failure("closed")
         self.check_deadline()
+        if command.startswith(b"extend "):
+            return self.window.extend(self.token, self.user, data[7:], confirm)
         if command == b"save":
             return core.save(self.token, self.user, raw)
         if command == b"lookup":
@@ -143,6 +154,12 @@ class Broker:
             if len(data) > 1060 and not saving:
                 raise core.Failure("service")
             self.check_deadline()
+            if data.startswith(b"active "):
+                if self.user is not None and data == f"active {self.window.stamp}".encode():
+                    conn.sendall(str(self.deadline).encode())
+                else:
+                    conn.sendall(b"closed")
+                return
             if data == b"status":
                 if self.user is not None:
                     conn.sendall(f"open {self.deadline}".encode())
@@ -159,8 +176,12 @@ class Broker:
                 conn.sendall(b"waiting" if previous == self.generation else b"locked")
                 return
             starting = data.startswith(b"start ") and b"\n" in data
-            if not starting and not saving and not data.startswith(b"lookup\n") and data != b"obsidian":
+            extending = data.startswith(b"extend ")
+            if not starting and not saving and not extending and not data.startswith(b"lookup\n") and data != b"obsidian":
                 conn.sendall(b"service")
+                return
+            if extending and (self.user is None or self.operation.locked()):
+                conn.sendall(b"busy" if self.deadline else b"closed")
                 return
             if saturated or (starting and self.deadline):
                 conn.sendall(b"busy")
@@ -301,6 +322,10 @@ def main(args):
         serve()
     elif args == ["lock"]:
         lock()
+    elif args[:1] == ["extend"]:
+        core.extend_client(args[1:], request)
+    elif len(args) == 2 and args[0] == "_active":
+        core.check_shell_window(args[1], request)
     elif args in (["obsidian"], ["recovery-note"]):
         outcome = request(b"obsidian")
         if outcome not in ("created", "verified"):
@@ -345,7 +370,7 @@ def main(args):
         os.execv(sys.executable, [sys.executable, "-I", str(upgrade), *args[1:]])
     else:
         print("Usage: bw-window {now|status|get NAME|lookup NAME|lookup --id UUID|lookup --ids NAME|"
-              "recovery-note|save NAME|lock|upgrade [TAG]|update [TAG]|start STAMP}", file=sys.stderr)
+              "recovery-note|save NAME|extend MINUTES|lock|upgrade [TAG]|update [TAG]|start STAMP}", file=sys.stderr)
         return 2
     return 0
 
@@ -355,6 +380,8 @@ if __name__ == "__main__":
         sys.exit(main(sys.argv[1:]))
     except core.Failure as exc:
         print(core.MESSAGES.get(str(exc), core.MESSAGES["service"]), file=sys.stderr)
+        if str(exc) == "cancelled":
+            sys.exit(5)
         if sys.argv[1:] == ["status"] and str(exc) != "closed":
             sys.exit(4 if str(exc) == "busy" else 3)
     except (OSError, ValueError, TypeError):

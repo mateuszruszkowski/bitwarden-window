@@ -1,6 +1,6 @@
 # Bitwarden Window
 
-A menu-bar countdown for the official Bitwarden CLI on **Omarchy Linux** and **macOS**. Click **BW**, unlock once, and see how many minutes remain. The window lasts one hour from authentication, including time spent asleep. Using it from another terminal does not reset the timer.
+A menu-bar countdown for the official Bitwarden CLI on **Omarchy Linux** and **macOS**. Click **BW**, unlock once, and see how many minutes remain. The window starts at one hour, including time spent asleep. Only a confirmed [extension](#extend-an-open-window) adds time.
 
 Use it to check the timer, back up a dedicated age recovery key, or pass a login password to a trusted command. The scoped client never returns the session token or a complete vault item. [On-demand lookup](#on-demand-lookup) is optional and requires a build newer than v0.8.1. This is an independent project, unaffiliated with Bitwarden, Omarchy or age.
 
@@ -65,14 +65,26 @@ Installation records the selected CLI executable, profile directory (`BITWARDENC
 2. Enter your master password locally. The badge changes to a countdown such as **BW 59 min**.
 3. In a different terminal on the same computer, run `~/.local/bin/bw-window status`. It reports the seconds remaining in the local lease. The recovery-note operation also checks the actual vault session. Each computer has its own timer.
 
-Run `~/.local/bin/bw-window lock` to close the window early. To use the full Bitwarden CLI in one terminal, run these commands there **before opening the window**. If the menu already opened a window, run `~/.local/bin/bw-window lock` first.
+Run `~/.local/bin/bw-window lock` to close the window early.
+
+### Extend an open window
+
+On the computer you want to keep unlocked, click the **BW** countdown. Choose **+15**, **+30** or **+60 minutes** and confirm on that desktop within one minute. For example, adding 30 minutes with 12 minutes left gives you about 42 minutes. The badge updates after the broker verifies your session. Other computers keep their own timers.
+
+You can also request the same dialog with `bw-window extend 15`, `bw-window extend 30` or `bw-window extend 60`. Cancel to keep the previous deadline. The command exits 0 on success and 5 on cancellation or dialog timeout. The original timer continues while you decide. Once the window closes, you must unlock again. Extensions are limited to 24 hours total from the original unlock. They do not refresh keyring copies.
+
+This feature requires a build newer than v0.8.1. Install the reviewed checkout with `./install.sh` while the window is closed. Omarchy uses `/usr/bin/zenity` for confirmation. macOS uses the built-in `osascript` dialog.
+
+### Use the full CLI in one terminal
+
+Run these commands **before opening the window**. If the menu already opened a window, wait for expiry or close it first.
 
 ```sh
 . "$HOME/.local/lib/bw-window/shell.sh"
 bw-unlock
 ```
 
-Use this in interactive Bash or Zsh with `set -x`, `set -v` and `set -a` off. Only the shell that starts the window this way receives the fresh token. Other terminals and agents keep using the scoped client. Closing the originating terminal ends its shell-local access; the background window continues until lock or expiry.
+Use this in interactive Bash or Zsh with `set -x`, `set -v` and `set -a` off. Only the shell that starts the window this way receives the fresh token. It follows confirmed extensions of that window. Other terminals and agents keep using the scoped client. Closing the originating terminal ends its shell-local access. The background window continues until lock or expiry.
 
 ## Optional recovery note
 
@@ -148,7 +160,7 @@ bw-window lookup --id 11111111-2222-4333-8444-555555555555 | some-tool --token-s
 
 Each request syncs the official CLI over HTTPS and checks the account, server, configuration and unlock state. A login saved after unlock is available after a successful sync. If sync fails, retry the same command. There is no fallback to a cached password. Trash, archived items, secure notes, and logins with hidden passwords or a master password prompt cannot supply a password.
 
-Success returns the password as UTF-8 bytes with no added newline. The client requires a pipe for passwords and refuses a terminal or regular file. Use a trusted consumer that keeps its input private. A failure returns a nonzero exit code and a fixed message on standard error. Locking or expiry ends access without changing the original deadline. A separate `get` can still read a previously approved keyring copy.
+Success returns the password as UTF-8 bytes with no added newline. The client requires a pipe for passwords and refuses a terminal or regular file. Use a trusted consumer that keeps its input private. A failure returns a nonzero exit code and a fixed message on standard error. Locking or expiry ends lookup access. A separate `get` can still read a previously approved keyring copy.
 
 ## Optional keyring copy
 
