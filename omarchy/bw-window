@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""One-hour local Bitwarden broker managed by the systemd user manager."""
+"""Local Bitwarden broker managed by the systemd user manager."""
 
 import ctypes
 import fcntl
@@ -73,14 +73,15 @@ def extend_runtime(deadline):
 
 
 def confirm(minutes):
+    duration = f"{minutes // 60} h" if minutes >= 720 else f"{minutes} min"
     env = {key: os.environ[key] for key in ("LANG", "LC_MESSAGES", "WAYLAND_DISPLAY", "DISPLAY",
                                             "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS") if key in os.environ}
     if not (env.get("WAYLAND_DISPLAY") or env.get("DISPLAY")):
         raise core.Failure("extension")
     env.update(HOME=str(HOME), PATH="/usr/bin:/bin")
     polish = env.get("LC_MESSAGES", env.get("LANG", "")).startswith("pl")
-    prompt = (f"Przedłużyć to okno Bitwarden o {minutes} min?" if polish else
-              f"Keep this Bitwarden window open for {minutes} extra minutes?")
+    prompt = (f"Przedłużyć to okno Bitwarden o {duration}?" if polish else
+              f"Extend this Bitwarden window by {duration}?")
     core.confirm_extension(["/usr/bin/zenity", "--question", "--default-cancel", "--no-markup",
                             "--title=Bitwarden Window", "--text=" + prompt,
                             "--ok-label=" + ("Przedłuż" if polish else "Extend")], env)
@@ -141,6 +142,9 @@ def serve(stamp):
                         response = str(window.deadline) if cmd == f"active {window.stamp}".encode() else "closed"
                     elif cmd.startswith(b"extend "):
                         response = window.extend(token, user, cmd[7:], confirm, extend_runtime)
+                    elif cmd == b"cli\n":
+                        core.serve_cli(conn, token, user, window)
+                        continue
                     elif cmd == b"obsidian":
                         response = core.escrow(token, user)
                     elif cmd.startswith(b"save\n"):
@@ -295,6 +299,11 @@ def main(args):
         groups = Path("/proc/self/cgroup").read_text().splitlines()
         if not os.environ.get("INVOCATION_ID") or not any(line.endswith("/" + UNIT) for line in groups):
             raise core.Failure("service")
+    if args[:1] == ["cli"]:
+        if args[1:] == ["lock"] and not core.explicit_session(args[1:]) and core.settings().allow_full_cli:
+            args = ["lock"]
+        else:
+            return core.cli_client(args[1:], SOCKET, socket.SOCK_SEQPACKET, same_user)
     if args == ["now"]:
         program_path()
         print(int(core.now()))
@@ -353,7 +362,7 @@ def main(args):
                 print("Bitwarden window closed.")
     else:
         print("Usage: bw-window {now|status|get NAME|lookup NAME|lookup --id UUID|lookup --ids NAME|"
-              "recovery-note|save NAME|extend MINUTES|lock|upgrade [TAG]|update [TAG]|start STAMP}", file=sys.stderr)
+              "recovery-note|save NAME|extend DURATION|cli ARGS...|lock|upgrade [TAG]|update [TAG]|start STAMP}", file=sys.stderr)
         return 2
     return 0
 

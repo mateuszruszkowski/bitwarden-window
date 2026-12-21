@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Foreground launchd broker and same-user socket client for a one-hour Bitwarden window."""
+"""Foreground launchd broker and same-user socket client for Bitwarden Window."""
 
 from contextlib import closing
 import ctypes
@@ -53,8 +53,9 @@ def wait_until(deadline):
 
 
 def confirm(minutes):
+    duration = f"{minutes // 60} h" if minutes >= 720 else f"{minutes} min"
     script = f'''try
-        display dialog "Keep this Bitwarden window open for {minutes} extra minutes?" with title "Bitwarden Window" buttons {{"Cancel", "Extend"}} default button "Cancel" cancel button "Cancel"
+        display dialog "Extend this Bitwarden window by {duration}?" with title "Bitwarden Window" buttons {{"Cancel", "Extend"}} default button "Cancel" cancel button "Cancel"
         return "extend"
     on error number -128
         return "cancel"
@@ -82,6 +83,8 @@ def receive(conn, limit, timeout):
         if not chunk:
             return bytes(data)
         data.extend(chunk)
+        if data == b"cli\n":
+            return bytes(data)
     raise core.Failure("service")
 
 
@@ -177,7 +180,7 @@ class Broker:
                 return
             starting = data.startswith(b"start ") and b"\n" in data
             extending = data.startswith(b"extend ")
-            if not starting and not saving and not extending and not data.startswith(b"lookup\n") and data != b"obsidian":
+            if not starting and not saving and not extending and not data.startswith(b"lookup\n") and data not in (b"obsidian", b"cli\n"):
                 conn.sendall(b"service")
                 return
             if extending and (self.user is None or self.operation.locked()):
@@ -198,6 +201,12 @@ class Broker:
                             response = "busy"
                         finally:
                             os.close(parent)
+                    elif data == b"cli\n":
+                        self.check_deadline()
+                        if self.user is None:
+                            raise core.Failure("closed")
+                        core.serve_cli(conn, self.token, self.user, self.window)
+                        return
                     else:
                         response = self.dispatch(data)
                     self.check_deadline()
@@ -316,6 +325,11 @@ def lock():
 def main(args):
     os.umask(0o077)
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    if args[:1] == ["cli"]:
+        if args[1:] == ["lock"] and not core.explicit_session(args[1:]) and core.settings().allow_full_cli:
+            args = ["lock"]
+        else:
+            return core.cli_client(args[1:], SOCKET, socket.SOCK_STREAM, same_user)
     if args == ["now"]:
         print(int(now()))
     elif args == ["_daemon"]:
@@ -370,7 +384,7 @@ def main(args):
         os.execv(sys.executable, [sys.executable, "-I", str(upgrade), *args[1:]])
     else:
         print("Usage: bw-window {now|status|get NAME|lookup NAME|lookup --id UUID|lookup --ids NAME|"
-              "recovery-note|save NAME|extend MINUTES|lock|upgrade [TAG]|update [TAG]|start STAMP}", file=sys.stderr)
+              "recovery-note|save NAME|extend DURATION|cli ARGS...|lock|upgrade [TAG]|update [TAG]|start STAMP}", file=sys.stderr)
         return 2
     return 0
 
