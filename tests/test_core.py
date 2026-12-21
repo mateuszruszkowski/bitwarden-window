@@ -1008,6 +1008,18 @@ except g["core"].Failure as exc:
         self.assertNotEqual(self.cli("_active", stamp).returncode, 0)
         self.assertNotEqual(self.cli("extend", "15").returncode, 0)
 
+    def test_shared_cli_with_fresh_processes_and_lock(self):
+        self.configure(allow_full_cli=True)
+        self.open_window()
+        for _ in range(2):
+            status = self.cli("cli", "status")
+            self.assertEqual(status.returncode, 0, status.stderr)
+            self.assertNotIn(TOKEN, status.stdout + status.stderr)
+            self.assertEqual(json.loads(status.stdout)["status"], "unlocked")
+        self.assertEqual(self.cli("cli", "list", "items").stdout.strip(), b"[]")
+        self.assertEqual(self.cli("cli", "lock").returncode, 0)
+        self.assert_relocked()
+
     def test_lock_after_extend(self):
         self.open_window()
         (self.home / "approve").touch()

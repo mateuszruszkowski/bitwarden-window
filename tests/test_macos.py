@@ -36,6 +36,9 @@ if args == ["unlock", "--help"]:
     print("bw unlock --passwordfile")
     sys.exit(0)
 assert str(home) == EXPECTED_HOME
+if args == ["status"] and "BW_SESSION" not in os.environ:
+    print(json.dumps(dict(status="locked")))
+    sys.exit(0)
 assert "BW_PASSWORD" not in os.environ and "BW_CLIENTSECRET" not in os.environ
 assert args.pop(0) == "--nointeraction"
 cmd = args.pop(0)
@@ -351,6 +354,20 @@ def confirm_extension(command, env):
         self.invoke(self.menu, "--test-unlock", data=self.password)
         self.wait_for_locks(2)
         self.assertEqual(self.invoke(self.client, "status", success=False).returncode, 1)
+
+    def test_menu_unlock_shares_cli_with_fresh_processes_until_lock(self):
+        self.config.write_text('{"server_url":"https://fixture.invalid","allow_full_cli":true}')
+        self.invoke(self.install)
+        shim = self.lib / "bin/bw"
+        self.assertEqual(json.loads(self.invoke(shim, "status").stdout)["status"], "locked")
+        self.invoke(self.menu, "--test-unlock", data=self.password)
+        for _ in range(2):
+            self.assertEqual(json.loads(self.invoke(shim, "status").stdout)["status"], "unlocked")
+        self.assertEqual(self.invoke(shim, "list", "items").stdout.strip(), b"[]")
+        self.invoke(shim, "lock")
+        self.assertEqual(self.invoke(self.client, "status", success=False).returncode, 1)
+        self.assertEqual(json.loads(self.invoke(shim, "status").stdout)["status"], "locked")
+        self.assertEqual((self.home / "calls").read_text().split().count("unlock"), 1)
 
     def test_extend_from_menu_and_lock(self):
         self.invoke(self.install)
