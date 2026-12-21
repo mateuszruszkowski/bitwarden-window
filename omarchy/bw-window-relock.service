@@ -1,5 +1,5 @@
 [Unit]
-Description=Confirm Bitwarden lock after an interrupted one-hour window
+Description=Confirm Bitwarden lock after an interrupted window
 ConditionPathExists=%h/.local/state/bw-window/relock-required
 [Service]
 Type=oneshot

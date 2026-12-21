@@ -80,6 +80,18 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(self.call("uninstall.sh").returncode, 0)
         self.assertEqual(shortcut.read_text(), "mine")
 
+    def test_only_exact_previous_relock_unit_is_migrated(self):
+        self.assertEqual(self.call("install.sh").returncode, 0)
+        unit = self.home / ".config/systemd/user/bw-window-relock.service"
+        current = unit.read_text()
+        previous = current.replace("interrupted window", "interrupted one-hour window")
+        unit.write_text(previous + "# custom\n")
+        self.assertNotEqual(self.call("install.sh").returncode, 0)
+        self.assertEqual(unit.read_text(), previous + "# custom\n")
+        unit.write_text(previous)
+        self.assertEqual(self.call("install.sh").returncode, 0)
+        self.assertEqual(unit.read_text(), current)
+
     def test_custom_profile_and_private_ca(self):
         self.env.update({"BITWARDENCLI_APPDATA_DIR": str(self.home / "custom profile"),
                          "XDG_CONFIG_HOME": str(self.home / "xdg"),

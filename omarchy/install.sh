@@ -36,7 +36,10 @@ if [[ -e $HOME/.local/state/bw-window/relock-required ]] || systemctl --user is-
 fi
 fresh_plugin=true
 [[ ! -e "$plugin/$marker" ]] || fresh_plugin=false
-if [[ -L $unit ]] || { [[ -e $unit ]] && ! cmp -s bw-window-relock.service "$unit"; }; then echo "Existing user unit at $unit." >&2; exit 1; fi
+if [[ -L $unit ]] || { [[ -e $unit ]] && ! cmp -s bw-window-relock.service "$unit" &&
+    ! cmp -s <(sed 's/interrupted window/interrupted one-hour window/' bw-window-relock.service) "$unit"; }; then
+  echo "Existing user unit at $unit." >&2; exit 1
+fi
 staged_paths=$(mktemp)
 trap 'rm -f "$staged_paths"' EXIT
 bw=$(/usr/bin/python3 -I ../lib/install-shell.py native-bw)
