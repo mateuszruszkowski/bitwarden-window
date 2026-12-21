@@ -41,9 +41,12 @@ class InstallTests(unittest.TestCase):
         self.env["SHELL"] = "/bin/bash"
         rc = self.home / ".bashrc"
         rc.write_text("keep\n")
+        shim = self.lib / "bin/bw"
         for _ in range(2):
             result = self.call("install.sh")
             self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(os.access(shim, os.X_OK))
+            self.env["PATH"] = f"{shim.parent}:{self.bin}:/usr/bin:/bin"
         self.assertTrue(self.client.is_file())
         self.assertTrue((self.home / ".local/bin/bw-unlock").is_file())
         self.assertEqual(rc.read_text().count("# Bitwarden Window"), 1)
@@ -65,6 +68,7 @@ class InstallTests(unittest.TestCase):
             self.assertFalse(os.path.lexists(skill))
         self.assertFalse((self.home / ".local/bin/bw-unlock").exists())
         self.assertFalse((self.home / ".local/bin/bww").exists())
+        self.assertFalse(self.lib.exists())
         self.assertEqual(rc.read_text(), "keep\n")
         self.assertEqual(config.read_text(), "{}")
 

@@ -1,4 +1,8 @@
-# Optional: source in an interactive Bash or Zsh before starting a new window.
+# Child processes inherit the CLI launcher on PATH, never the shell-local key.
+case "${PATH-}:" in
+  "$HOME/.local/lib/bw-window/bin:"*) ;;
+  *) export PATH="$HOME/.local/lib/bw-window/bin${PATH:+:$PATH}" ;;
+esac
 bw-unlock() {
   case $- in *x*|*v*|*a*) printf '%s\n' 'Disable shell tracing and automatic export first.' >&2; return 2 ;; esac
   [ "$#" -eq 0 ] && [ -t 0 ] || { printf '%s\n' 'Usage: bw-unlock (in an interactive terminal)' >&2; return 2; }
@@ -14,7 +18,7 @@ bw-unlock() {
 bw() {
   case $- in *x*|*v*|*a*) printf '%s\n' 'Disable shell tracing and automatic export first.' >&2; return 2 ;; esac
   if [ -z "${__bw_window_stamp-}" ]; then
-    "$HOME/.local/lib/bw-window/native-bw" "$@"
+    "$HOME/.local/bin/bw-window" cli "$@"
     return
   fi
   if [ "$#" -eq 1 ] && [ "$1" = lock ]; then

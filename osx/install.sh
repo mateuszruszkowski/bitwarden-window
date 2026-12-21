@@ -105,9 +105,7 @@ def check_ownership():
 
 def stage_install(stage):
     python = Path(sys.executable)
-    bw = shutil.which("bw")
-    if not bw or not Path(bw).is_absolute():
-        sys.exit("Put the Bitwarden CLI (bw) on PATH.")
+    bw = sp.check_output([python, "-I", src.parent / "lib/install-shell.py", "native-bw"], text=True).rstrip("\n")
     age = shutil.which("age-keygen")
     if age:
         age = os.path.abspath(age)

@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 umask 077
 [[ $(uname -s) == Linux && $(id -u) != 0 ]] || { echo "Run as your Omarchy desktop user." >&2; exit 2; }
-for prog in bw systemctl systemd-run omarchy ghostty hyprctl; do
+for prog in systemctl systemd-run omarchy ghostty hyprctl; do
   command -v "$prog" >/dev/null || { echo "Missing prerequisite: $prog" >&2; exit 1; }
 done
 /usr/bin/python3 -I -c 'import os, time, sys; sys.exit(not (hasattr(os, "timerfd_create") and hasattr(time, "CLOCK_BOOTTIME")))' || { echo "Requires system Python 3.13+ with timerfd support." >&2; exit 1; }
@@ -39,7 +39,8 @@ fresh_plugin=true
 if [[ -L $unit ]] || { [[ -e $unit ]] && ! cmp -s bw-window-relock.service "$unit"; }; then echo "Existing user unit at $unit." >&2; exit 1; fi
 staged_paths=$(mktemp)
 trap 'rm -f "$staged_paths"' EXIT
-/usr/bin/python3 -I ../lib/install-paths.py "$staged_paths" "$(type -P bw)" "$(type -P age-keygen || :)"
+bw=$(/usr/bin/python3 -I ../lib/install-shell.py native-bw)
+/usr/bin/python3 -I ../lib/install-paths.py "$staged_paths" "$bw" "$(type -P age-keygen || :)"
 mkdir -p "$lib" "$HOME/.local/bin" "${plugin%/*}" "${unit%/*}"
 printf '%s\n' bitwarden-window/v1 > "$lib/$marker"
 install -m 600 ../lib/core.py "$lib/core.py"

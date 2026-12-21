@@ -80,6 +80,22 @@ class UpgradeTest(unittest.TestCase):
         self.assertFalse((self.home / "ran").exists())
         self.assertFalse((self.releases / "v0.9.0").exists())
 
+    def test_installer_finds_native_bw_even_in_a_shell_using_the_launcher(self):
+        shim = self.home / ".local/lib/bw-window/bin/bw"
+        shim.parent.mkdir(parents=True)
+        native = self.home / ".local/bin/bw"
+        for file in (shim, native):
+            file.write_text("#!/bin/sh\nexit 0\n")
+            file.chmod(0o700)
+        alias = self.home / "alias"
+        alias.symlink_to(shim.parent)
+        os.environ["PATH"] = f"{shim.parent}:{alias}:{native.parent}:/usr/bin:/bin"
+        self.publish(tarball("0.9.0", '#!/bin/sh\ncommand -v bw > "$HOME/selected"\n'))
+        code, output = self.run_main()
+        self.assertEqual(code, 0, output)
+        self.assertEqual((self.home / "selected").read_text().strip(), str(native))
+        self.assertTrue(shim.exists())
+
     def test_open_window_blocks_before_download(self):
         for code in (0, 4):
             self.status(code)

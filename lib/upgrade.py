@@ -95,7 +95,14 @@ def main(args):
         package = verified_package(tag, platform, releases)
     except (OSError, urllib.error.URLError, subprocess.SubprocessError, tarfile.TarError) as exc:
         raise SystemExit(f"Download failed: {exc}") from None
-    result = subprocess.run(["./install.sh"], cwd=package)
+    # Older installers discover bw directly on PATH and would record our own launcher.
+    shim = home / ".local/lib/bw-window/bin/bw"
+    env = os.environ.copy()
+    if shim.is_file():
+        path = [directory for directory in os.get_exec_path()
+                if not ((candidate := Path(directory) / "bw").is_file() and candidate.samefile(shim))]
+        env["PATH"] = os.pathsep.join(path) or os.defpath
+    result = subprocess.run(["./install.sh"], cwd=package, env=env)
     if result.returncode:
         print(f"The installer stopped. The verified package is in {package}.", file=sys.stderr)
         return result.returncode
