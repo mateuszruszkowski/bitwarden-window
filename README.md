@@ -1,6 +1,6 @@
 # Bitwarden Window
 
-A menu-bar countdown for the official Bitwarden CLI on **Omarchy Linux** and **macOS**. Click **BW**, unlock once, and see how many minutes remain. The window starts at one hour, including time spent asleep. Only a confirmed [extension](#extend-an-open-window) adds time.
+A menu-bar countdown for the official Bitwarden CLI on **Omarchy Linux** and **macOS**. Click **BW**, unlock once, and see how much time remains. In this checkout the window starts at 12 hours, including time spent asleep. Only a confirmed [extension](#extend-an-open-window) adds time.
 
 Use it to check the timer, back up a dedicated age recovery key, or pass a login password to a trusted command. The scoped client never returns the session token or a complete vault item. [On-demand lookup](#on-demand-lookup) is optional and requires a build newer than v0.8.1. This is an independent project, unaffiliated with Bitwarden, Omarchy or age.
 
@@ -26,7 +26,7 @@ The Omarchy package requires Omarchy Shell with the Quickshell plugin API, Hyprl
 
 v0.8.1 adds `bww`, a short name for `bw-window` such as `bww status` or `bww lock`, accepts `update` as another name for `upgrade`, and puts `~/.local/bin` on your PATH when it is missing. v0.8.0 added `bw-window upgrade`, which downloads, verifies and installs a newer release on either system. v0.7.0 added an optional copy of selected login passwords into the system keyring and `bw-window get NAME` to read them while the window is closed. It is off unless you list items in `keyring_items`. v0.6.0 added `bw-window save`, and v0.5.0 was the first release of Bitwarden Window for Omarchy and macOS.
 
-- A **BW** button next to the Omarchy clock or in the macOS menu bar. Unlock once to start a 60-minute countdown on that computer.
+- A **BW** button next to the Omarchy clock or in the macOS menu bar. Unlock once to start a countdown on that computer.
 - A `bw-window status` command for other terminals, SSH sessions and local assistants. Source the optional shell helper to use the full CLI in the terminal where you unlock.
 - A bundled [Agent Skill](skills/use-bitwarden-window/SKILL.md) for Codex and Claude Code. It teaches the agent to check the timer and handle an explicitly requested recovery-key backup or secret save.
 - An optional `bw-window recovery-note` command to create or verify one personal secure note for an age backup key. Unlocking alone never writes a note.
@@ -62,22 +62,35 @@ Installation records the selected CLI executable, profile directory (`BITWARDENC
 ## Open a window
 
 1. Click **BW**, or run `~/.local/bin/bw-unlock` in an interactive terminal.
-2. Enter your master password locally. The badge changes to a countdown such as **BW 59 min**.
+2. Enter your master password locally. The badge changes to a countdown such as **BW 12 h**.
 3. In a different terminal on the same computer, run `~/.local/bin/bw-window status`. It reports the seconds remaining in the local lease. The recovery-note operation also checks the actual vault session. Each computer has its own timer.
 
 Run `~/.local/bin/bw-window lock` to close the window early.
 
 ### Extend an open window
 
-On the computer you want to keep unlocked, click the **BW** countdown. Choose **+15**, **+30** or **+60 minutes** and confirm on that desktop within one minute. For example, adding 30 minutes with 12 minutes left gives you about 42 minutes. The badge updates after the broker verifies your session. Other computers keep their own timers.
+Click the **BW** countdown on the computer you want to keep unlocked. Choose **+12 h**, **+24 h** or **+72 h**. Confirm locally within one minute. The broker verifies the session and adds time to the existing deadline. Sleep counts. The window closes at most **84 hours after unlock**. Adding 72 hours to the initial 12 hours reaches that limit. The broker rejects any extension that would exceed it.
 
-You can also request the same dialog with `bw-window extend 15`, `bw-window extend 30` or `bw-window extend 60`. Cancel to keep the previous deadline. The command exits 0 on success and 5 on cancellation or dialog timeout. The original timer continues while you decide. Once the window closes, you must unlock again. Extensions are limited to 24 hours total from the original unlock. They do not refresh keyring copies.
+The commands `bw-window extend 12h`, `bw-window extend 24h` and `bw-window extend 72h` open the same dialog. Bare numbers still mean minutes (15, 30, 60, 720, 1440 or 4320). Cancellation or a dialog timeout leaves the deadline unchanged and returns exit code 5. An extension does not refresh keyring copies or reopen an expired window.
 
 This feature requires a build newer than v0.8.1. Install the reviewed checkout with `./install.sh` while the window is closed. Omarchy uses `/usr/bin/zenity` for confirmation. macOS uses the built-in `osascript` dialog.
 
+### Share the CLI across terminals
+
+By default, `bw-window status` checks the timer and `bw status` checks the current shell's CLI session. A new terminal can report `locked` while the timer runs.
+
+**Enabling `allow_full_cli` gives every process running as you access to vault reads, exports, edits and deletions during the window.** This includes background jobs, SSH sessions and agents. Only enable it on an account where you accept that access. The `allow_lookup` and `keyring_items` settings do not restrict these CLI operations.
+
+1. Install this checkout while the window is closed. The v0.8.1 release lacks this feature.
+2. On each computer, add `"allow_full_cli": true` to the JSON object in `~/.config/bw-window/config.json`. Preserve the other settings and keep the file private (0600).
+3. Load `. "$HOME/.local/lib/bw-window/shell.sh"` in your Bash or Zsh startup file. The helper also adds a private `bw` launcher to PATH for child processes.
+4. Unlock from **BW** on that computer. In a new terminal, `bw status` should report `unlocked`. Processes without the helper can use `~/.local/bin/bw-window cli status` and other supported vault commands.
+
+The broker runs the configured CLI with interaction disabled. It connects the caller's input, output and error streams directly to that process. Treat command output as sensitive. The CLI uses the installed profile. Explicit sessions, login, unlock, configuration and unsupported commands use the native CLI. Invoking a native binary by absolute path also bypasses the launcher. Use `bww lock` to close access for all clients. To disable sharing, close the window and remove `allow_full_cli` before the next unlock or downgrade.
+
 ### Use the full CLI in one terminal
 
-Run these commands **before opening the window**. If the menu already opened a window, wait for expiry or close it first.
+With sharing disabled, run these commands **before opening the window**. If the menu already opened a window, wait for expiry or close it first.
 
 ```sh
 . "$HOME/.local/lib/bw-window/shell.sh"

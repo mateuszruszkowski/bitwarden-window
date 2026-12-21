@@ -5,7 +5,7 @@ description: Use Bitwarden Window on macOS or Omarchy to check status, supply a 
 
 # Use Bitwarden Window
 
-Run the scoped client and the trusted consumer together on the requested host as its desktop user. Check `hostname -s` first. Each host has its own one-hour window and keyring. Use only the item and destination authorized for this task.
+Run the scoped client and the trusted consumer together on the requested host as its desktop user. Check `hostname -s` first. Each host has its own window and keyring. Use only the item and destination authorized for this task.
 
 ## Check the window
 
