@@ -8,6 +8,8 @@ import os
 from pathlib import Path
 import pwd
 import re
+import select
+import socket
 import stat
 import subprocess
 import sys
@@ -30,6 +32,10 @@ SECRET_LIMIT = 3072
 # UTF-8 byte limits of one `save` request. JSON escaping at most doubles them.
 LOGIN_LIMITS = {"name": 256, "secret": SECRET_LIMIT, "username": 256, "uri": 2048, "notes": 4096}
 REQUEST_LIMIT = 32768
+CLI_TIMEOUT = 180
+CLI_COMMANDS = frozenset("status sync list get create edit delete archive restore move share confirm "
+                         "import export send receive".split())
+CLI_FLAGS = {"--pretty", "--raw", "--response", "--cleanexit", "--quiet", "--nointeraction"}
 LOOKUP_LIMIT = 32768
 ITEM_ID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 # Keyring entries are generic passwords of this service, one account per configured item name.
@@ -72,6 +78,9 @@ MESSAGES = {
     "missing": "No matching active login was found.",
     "restricted": "This login has no available password or requires additional approval.",
     "lookup_size": "The lookup result exceeds the response limit.",
+    "cli_disabled": "Full CLI access was not enabled when this window opened.",
+    "cli_request": "Invalid or unsupported Bitwarden CLI request.",
+    "cli_timeout": "Bitwarden CLI timed out. Check the outcome before retrying.",
 }
 
 
@@ -248,6 +257,7 @@ class Settings(NamedTuple):
     title: str | None
     keyring: tuple = ()
     allow_lookup: bool = False
+    allow_full_cli: bool = False
 
 
 def server_url(value):
@@ -294,10 +304,11 @@ def settings():
         except FileNotFoundError:
             values = {}
         if not isinstance(values, dict) or values.keys() - {"server_url", "identity_file", "note_title",
-                                                             "keyring_items", "allow_lookup"}:
+                                                             "keyring_items", "allow_lookup", "allow_full_cli"}:
             raise ValueError
         allow_lookup = values.get("allow_lookup", False)
-        if not isinstance(allow_lookup, bool):
+        allow_full_cli = values.get("allow_full_cli", False)
+        if not isinstance(allow_lookup, bool) or not isinstance(allow_full_cli, bool):
             raise ValueError
         server = server_url(values["server_url"]) if "server_url" in values else None
         if server is not None and not server.startswith("https://"):
@@ -311,7 +322,8 @@ def settings():
         if title is not None and (not isinstance(title, str) or not title or len(title) > 256
                                   or not title.isprintable() or title.strip() != title or title.startswith("-")):
             raise ValueError
-        return Settings(server, identity, title, keyring_names(values.get("keyring_items", [])), allow_lookup)
+        return Settings(server, identity, title, keyring_names(values.get("keyring_items", [])),
+                        allow_lookup, allow_full_cli)
     except (AttributeError, TypeError, ValueError, OSError, RecursionError):
         raise Failure("config") from None
 
@@ -370,6 +382,149 @@ def account(token, expected=None):
                                                    or server != expected.server))):
         raise Failure("auth")
     return Account(user, server, configuration)
+
+
+def cli_command(args):
+    return next((arg for arg in args if arg not in CLI_FLAGS), None)
+
+
+def explicit_session(args):
+    return "BW_SESSION" in os.environ or any(arg.partition("=")[0] == "--session" for arg in args)
+
+
+def broker_command(args):
+    # Never let the client select a session or read the native child's environment.
+    return (cli_command(args) in CLI_COMMANDS
+            and not any(arg.partition("=")[0] in ("--session", "--passwordenv") for arg in args))
+
+
+def cli_reply(conn):
+    # The handshake ends with a newline. Existing platform errors end at EOF.
+    reply = bytearray()
+    while len(reply) < 64 and not reply.endswith(b"\n"):
+        chunk = conn.recv(64 - len(reply))
+        if not chunk:
+            break
+        reply.extend(chunk)
+    return reply.decode("ascii").removesuffix("\n")
+
+
+def cli_client(args, socket_path, socket_type, same_user):
+    """Run native-only commands locally. Never retry a submitted vault command."""
+    def local():
+        if not BW:
+            raise Failure("config")
+        os.execv(BW, [BW, *args])
+
+    try:
+        if explicit_session(args) or not broker_command(args) or not settings().allow_full_cli:
+            return local()
+        with socket.socket(socket.AF_UNIX, socket_type) as client:
+            client.settimeout(240)
+            try:
+                client.connect(str(socket_path))
+            except (FileNotFoundError, ConnectionRefusedError):
+                return local()
+            same_user(client)
+            client.sendall(b"cli\n")
+            reply = cli_reply(client)
+            if reply in ("closed", "cli_disabled"):
+                return local()
+            if reply != "ready":
+                raise Failure(reply if reply in MESSAGES else "service")
+            # A closed standard descriptor could have been reused for this socket.
+            if client.fileno() <= 2:
+                raise Failure("cli_request")
+            data = json.dumps([args, os.getcwd()]).encode() + b"\n"
+            if len(data) > REQUEST_LIMIT:
+                raise Failure("cli_request")
+            sent = socket.send_fds(client, [data], [0, 1, 2])
+            if sent != len(data):
+                if not sent or socket_type != socket.SOCK_STREAM:
+                    raise Failure("service")
+                client.sendall(data[sent:])
+            reply = cli_reply(client)
+            if not re.fullmatch(r"exit [0-9]{1,3}", reply) or int(reply[5:]) > 255:
+                raise Failure(reply if reply in MESSAGES else "service")
+            return int(reply[5:])
+    except (OSError, ValueError):
+        raise Failure("service") from None
+
+
+def cli_request(conn, data):
+    # A stream may split the record after SCM_RIGHTS. JSON escapes embedded newlines.
+    deadline = now() + 5
+    while not data.endswith(b"\n"):
+        remaining = deadline - now()
+        if remaining <= 0 or len(data) >= REQUEST_LIMIT or conn.type != socket.SOCK_STREAM:
+            raise Failure("cli_request")
+        conn.settimeout(remaining)
+        chunk = conn.recv(REQUEST_LIMIT - len(data))
+        if not chunk:
+            raise Failure("cli_request")
+        data += chunk
+    record = json.loads(data.decode("ascii"))
+    if not isinstance(record, list) or len(record) != 2:
+        raise Failure("cli_request")
+    args, cwd = record
+    if (not isinstance(args, list) or not isinstance(cwd, str) or not os.path.isabs(cwd)
+            or any(not isinstance(arg, str) or "\0" in arg for arg in [cwd, *args])
+            or not broker_command(args)):
+        raise Failure("cli_request")
+    return args, cwd
+
+
+def run_cli(conn, token, window, args, cwd, fds):
+    deadline = min(window.deadline, now() + CLI_TIMEOUT)
+    if now() >= deadline:
+        raise Failure("expired")
+    with subprocess.Popen([BW, "--nointeraction", *args], env=bw_env(token), cwd=cwd,
+                          stdin=fds[0], stdout=fds[1], stderr=fds[2]) as child:
+        try:
+            while child.poll() is None:
+                remaining = deadline - now()
+                if remaining <= 0:
+                    raise Failure("expired" if now() >= window.deadline else "cli_timeout")
+                # The client sends nothing after its request. Stop even a blocked
+                # stdin reader if the caller exits or cancels the command.
+                if select.select([conn], [], [], min(0.1, remaining))[0]:
+                    raise Failure("cli_request")
+            if now() >= window.deadline:
+                raise Failure("expired")
+            return child.returncode if child.returncode >= 0 else 128 - child.returncode
+        finally:
+            if child.poll() is None:
+                child.kill()
+
+
+def serve_cli(conn, token, user, window):
+    """Called under the platform operation lock, after peer authentication."""
+    if not isinstance(user, Account) or not user.configuration.allow_full_cli:
+        raise Failure("cli_disabled")
+    if not user.server.startswith("https://"):
+        raise Failure("https")
+    if now() >= window.deadline:
+        raise Failure("expired")
+    fds = []
+    try:
+        conn.settimeout(5)
+        conn.sendall(b"ready\n")
+        data, fds, flags, _ = socket.recv_fds(conn, REQUEST_LIMIT, 3)
+        if len(fds) != 3 or flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC):
+            raise Failure("cli_request")
+        args, cwd = cli_request(conn, data)
+        if now() >= window.deadline:
+            raise Failure("expired")
+        account(token, user)
+        if select.select([conn], [], [], 0)[0]:
+            raise Failure("cli_request")
+        code = run_cli(conn, token, window, args, cwd, fds)
+        conn.sendall(f"exit {code}\n".encode())
+    except (OSError, ValueError, RecursionError):
+        raise Failure("cli_request") from None
+    finally:
+        for fd in fds:
+            os.close(fd)
 
 
 def read_identity(identity):
