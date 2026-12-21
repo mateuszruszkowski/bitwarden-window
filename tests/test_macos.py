@@ -85,12 +85,15 @@ if CommandLine.arguments.dropFirst() == ["--test-unlock"] {
     let client = WindowClient(home: home)
     let delegate = MenuApp()
     let items = delegate.openMenu(seconds: 3661).items
-    guard items.count == 5, items[0].title == "Locks in 62 min", items[1].isSeparatorItem,
-          items.dropFirst(2).map({ $0.tag }) == [15, 30, 60],
+    guard items.count == 5, items[0].title == "Locks in 1 h 2 min", items[1].isSeparatorItem,
+          delegate.openMenu(seconds: 302400).items[0].title == "Locks in 84 h",
+          delegate.openMenu(seconds: 59).items[0].title == "Locks in 1 min",
+          items.dropFirst(2).map({ $0.tag }) == [720, 1440, 4320],
+          items.dropFirst(2).map({ $0.title }) == ["Extend by 12 hours", "Extend by 24 hours", "Extend by 72 hours"],
           items.dropFirst(2).allSatisfy({ $0.target === delegate && $0.action == NSSelectorFromString("extend:") })
     else { exit(2) }
     do {
-        try client.extend(minutes: items[2].tag)
+        try client.extend(minutes: items[4].tag)
         guard try client.status() != nil else { exit(3) }
     } catch { exit(1) }
 } else {
@@ -216,7 +219,7 @@ def confirm_extension(command, env):
         self.assertEqual((self.home / "calls").read_bytes(), calls)
         remaining = self.invoke(self.client, "status").stdout
         seconds = int(re.search(rb"(\d+) seconds remaining", remaining)[1])
-        self.assertTrue(3590 <= seconds <= 3600)
+        self.assertTrue(43190 <= seconds <= 43200)
         self.invoke(self.client, "start", self.invoke(self.client, "now").stdout.strip(), data=self.token, success=False)
         self.assertEqual(set((self.home / "calls").read_text().split()), {"lock", "unlock", "status"})
         self.assertIn(b"window", self.invoke(self.install, success=False).stderr)
@@ -355,10 +358,10 @@ def confirm_extension(command, env):
         self.invoke(self.menu, "--test-unlock", data=self.password)
         self.assertEqual(self.invoke(self.client, "extend", "15", success=False).returncode, 5)
         self.invoke(self.menu, "--test-extend")
-        self.assertRegex(self.invoke(self.client, "status").stdout, rb"35\d\d seconds remaining")
+        self.assertRegex(self.invoke(self.client, "status").stdout, rb"431\d\d seconds remaining")
         (self.home / "approve").touch()
         self.invoke(self.menu, "--test-extend")
-        self.assertRegex(self.invoke(self.client, "status").stdout, rb"44\d\d seconds remaining")
+        self.assertRegex(self.invoke(self.client, "status").stdout, rb"3023\d\d seconds remaining")
         self.assertEqual((self.home / "calls").read_text().split().count("unlock"), 1)
         self.invoke(self.client, "lock")
         self.invoke(self.client, "extend", "60", success=False)

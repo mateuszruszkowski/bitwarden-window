@@ -225,14 +225,47 @@ class TestExtension(Fixture):
     def test_only_confirmed_durations_add_to_the_current_deadline(self):
         confirmed, notified = [], []
         expected = self.window.deadline
-        for minutes in (15, 30, 60):
+        for minutes in (15, 30, 60, 720, 1440):
             expected += minutes * 60
             result = self.window.extend(TOKEN.decode(), self.user, str(minutes).encode(),
                                         confirmed.append, notified.append)
             self.assertEqual((self.window.deadline, result), (expected, f"extended {expected}"))
             self.assertEqual(notified[-1], expected)
-        self.assertEqual(confirmed, [15, 30, 60])
+        self.assertEqual(confirmed, [15, 30, 60, 720, 1440])
         self.assertEqual(set(self.calls()), {"status"})
+
+    def test_limit_is_84_hours_from_unlock_even_after_multiple_extensions(self):
+        for choices in ([4320], [1440, 1440, 720, 720]):
+            with self.subTest(choices=choices):
+                window = self.core.Window(self.window.stamp)
+                self.assertEqual(window.deadline, window.stamp + 12 * 3600)
+                confirmed = []
+                for minutes in choices:
+                    window.extend(TOKEN.decode(), self.user, str(minutes).encode(), confirmed.append)
+                self.assertEqual(confirmed, choices)
+                with patch.object(self.core, "now", return_value=window.deadline - 1):
+                    with self.assertRaisesRegex(self.core.Failure, "^limit$"):
+                        window.extend(TOKEN.decode(), self.user, b"15", lambda _: self.fail("prompt"))
+                self.assertEqual(window.deadline, window.stamp + 84 * 3600)
+
+    def test_client_sends_only_supported_minutes(self):
+        sent = []
+
+        def request(payload):
+            sent.append(payload)
+            return f"extended {self.window.deadline}"
+
+        with patch("sys.stdout", new=io.StringIO()):
+            for minutes in (15, 30, 60, 720, 1440, 4320):
+                self.core.extend_client([str(minutes)], request)
+                self.assertEqual(sent.pop(), f"extend {minutes}".encode())
+            for hours in (12, 24, 72):
+                self.core.extend_client([f"{hours}h"], request)
+                self.assertEqual(sent.pop(), f"extend {hours * 60}".encode())
+            for args in ([], ["12"], ["1h"], ["84h"], ["012h"], ["12h", "24h"], ["72h\n"]):
+                with self.assertRaisesRegex(self.core.Failure, "^duration$"):
+                    self.core.extend_client(args, request)
+            self.assertEqual(sent, [])
 
     def test_invalid_duration_cancel_and_failed_notification_keep_deadline(self):
         before = self.window.deadline
@@ -240,7 +273,7 @@ class TestExtension(Fixture):
         def cancel(_):
             raise self.core.Failure("cancelled")
 
-        for minutes in (b"", b"0", b"-15", b"015", b"1", b"60\n", b"30 60", b"1440"):
+        for minutes in (b"", b"0", b"-15", b"015", b"1", b"60\n", b"30 60", b"72h", b"4321"):
             with self.assertRaisesRegex(self.core.Failure, "^duration$"):
                 self.window.extend(TOKEN.decode(), self.user, minutes, cancel)
         with self.assertRaisesRegex(self.core.Failure, "^cancelled$"):
@@ -257,15 +290,12 @@ class TestExtension(Fixture):
                                    lambda _: self.fail("notified after expiry"))
         self.assertEqual(self.window.deadline, before)
 
-    def test_denies_native_lock_and_excessive_total(self):
+    def test_denies_native_lock(self):
         before = self.window.deadline
         self.state["status"]["status"] = "locked"
         self.save_state()
         with self.assertRaisesRegex(self.core.Failure, "^auth$"):
             self.window.extend(TOKEN.decode(), self.user, b"30", lambda _: None)
-        with patch.object(self.core, "MAX_WINDOW_SECONDS", 3600):
-            with self.assertRaisesRegex(self.core.Failure, "^limit$"):
-                self.window.extend(TOKEN.decode(), self.user, b"30", lambda _: self.fail("prompt"))
         self.assertEqual(self.window.deadline, before)
 
     def test_suspend_counts_against_confirmation_timeout(self):
@@ -951,7 +981,7 @@ except g["core"].Failure as exc:
             self.assertNotEqual(self.cli("start", attempt[0], data=attempt[1]).returncode, 0)
         status = self.cli("status")
         self.assertEqual(status.returncode, 0, status.stderr)
-        self.assertRegex(status.stdout, rb"^Bitwarden window open; 35[0-9]{2} seconds remaining\.\n$")
+        self.assertRegex(status.stdout, rb"^Bitwarden window open; 431[0-9]{2} seconds remaining\.\n$")
         self.assertEqual(stat.S_IMODE((self.runtime / "control.sock").stat().st_mode), 0o600)
         self.assertEqual(self.calls(), ["status"])
         self.assertNotEqual(self.cli("obsidian").returncode, 0)
@@ -981,8 +1011,8 @@ except g["core"].Failure as exc:
     def test_lock_after_extend(self):
         self.open_window()
         (self.home / "approve").touch()
-        self.assertEqual(self.cli("extend", "60").returncode, 0)
-        self.assertRegex(self.cli("status").stdout, rb"71\d\d seconds remaining")
+        self.assertEqual(self.cli("extend", "72h").returncode, 0)
+        self.assertRegex(self.cli("status").stdout, rb"3023\d\d seconds remaining")
         self.assertEqual(self.cli("lock").returncode, 0)
         self.assert_relocked()
 

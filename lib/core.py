@@ -19,9 +19,11 @@ from urllib.parse import urlsplit
 
 HOME_DIR = Path(pwd.getpwuid(os.getuid()).pw_dir)
 RUNTIME_DIR = Path("/run/user") / str(os.getuid()) / "bw-window"
-WINDOW_SECONDS = 3600
-EXTENSION_SECONDS = {b"15": 900, b"30": 1800, b"60": 3600}
-MAX_WINDOW_SECONDS = 24 * 3600
+WINDOW_SECONDS = 12 * 3600
+MAX_WINDOW_SECONDS = 84 * 3600
+# Keep the broker protocol in minutes, including the original short extensions.
+HOUR_ALIASES = {f"{hours}h": str(hours * 60) for hours in (12, 24, 72)}
+EXTENSION_SECONDS = {m.encode(): int(m) * 60 for m in ("15", "30", "60", *HOUR_ALIASES.values())}
 US_SERVER = "https://vault.bitwarden.com"
 # Bitwarden accepts about 3.6 KiB of plaintext in one encrypted password field.
 SECRET_LIMIT = 3072
@@ -39,8 +41,8 @@ MESSAGES = {
     "closed": "Bitwarden window closed or session unavailable.",
     "expired": "The authentication window expired.",
     "busy": "A Bitwarden window is already active or starting.",
-    "duration": "Choose an extension of 15, 30 or 60 minutes.",
-    "limit": "This extension would exceed 24 hours since unlock.",
+    "duration": "Choose 12h, 24h or 72h, or enter 15, 30, 60, 720, 1440 or 4320 minutes.",
+    "limit": "This extension would exceed 84 hours since unlock.",
     "cancelled": "Window extension cancelled.",
     "extension": "Could not confirm the window extension on this desktop.",
     "reconcile": "Recovery-note state is ambiguous. Reconcile the local escrow record and vault manually.",
@@ -198,9 +200,12 @@ class Window:
 
 
 def extend_client(args, request):
-    if len(args) != 1 or args[0].encode() not in EXTENSION_SECONDS:
+    if len(args) != 1:
         raise Failure("duration")
-    reply = request(b"extend " + args[0].encode())
+    minutes = HOUR_ALIASES.get(args[0], args[0]).encode()
+    if minutes not in EXTENSION_SECONDS:
+        raise Failure("duration")
+    reply = request(b"extend " + minutes)
     prefix, _, value = reply.partition(" ")
     if prefix != "extended" or not value.isascii() or not value.isdecimal():
         raise Failure("extension")

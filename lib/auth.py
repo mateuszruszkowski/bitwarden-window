@@ -13,7 +13,7 @@ import sys
 
 def main():
     if sys.argv[1:] in (["--help"], ["-h"]):
-        print("Usage: bw-unlock  (open a one-hour Bitwarden window)")
+        print("Usage: bw-unlock  (open a 12-hour Bitwarden window)")
         return
     shell_mode = sys.argv[1:] == ["--shell"]
     if sys.argv[1:] not in ([], ["--shell"]) or not sys.stdin.isatty():
@@ -75,11 +75,11 @@ def main():
                 relock = subprocess.run([native, "--nointeraction", "lock"], capture_output=True, env=env)
                 if relock.returncode:
                     sys.exit("Unlock failed and the CLI lock was not confirmed. Run bw lock in your terminal.")
-            sys.exit("Unlock was cancelled or the one-hour window could not start.")
+            sys.exit("Unlock was cancelled or the 12-hour window could not start.")
         if shell_mode:
             sys.stdout.buffer.write(stamp + b" " + token)
         else:
-            print("Bitwarden window open for one hour.")
+            print("Bitwarden window open for 12 hours.")
 
 
 if __name__ == "__main__":

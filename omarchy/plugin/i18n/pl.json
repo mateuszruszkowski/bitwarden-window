@@ -1,7 +1,7 @@
 {
-  "unlock": "Kliknij, aby odblokować Bitwarden CLI",
-  "extend": "Przedłuż dostęp do Bitwarden",
-  "addMinutes": "+%1 min",
-  "extendFailed": "Nie udało się przedłużyć dostępu do Bitwarden.",
-  "remaining": "Automatyczna blokada za %1 min"
+  "unlock": "Kliknij, aby otworzyć okno Bitwarden na 12 godzin",
+  "extend": "Przedłuż okno Bitwarden",
+  "addHours": "+%1 h",
+  "extendFailed": "Nie udało się przedłużyć okna Bitwarden.",
+  "remaining": "Automatyczna blokada za %1"
 }

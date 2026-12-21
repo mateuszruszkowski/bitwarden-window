@@ -19,7 +19,13 @@ BarWidget {
     readonly property string client: Quickshell.env("HOME") + "/.local/bin/bw-window"
     readonly property bool busy: status.running || unlock.running || extension.running
     readonly property int minutes: Math.ceil(Math.max(0, deadlineMs - nowMs) / 60000)
-    readonly property string minuteText: Commons.I18n.formatNumber(minutes)
+    readonly property int hours: Math.floor(minutes / 60)
+    readonly property string hourText: Commons.I18n.formatNumber(hours)
+    readonly property string minuteText: Commons.I18n.formatNumber(minutes % 60)
+    readonly property string countdown: !hours ? minuteText + " min"
+        : hourText + " h" + (minutes % 60 ? " " + minuteText + " min" : "")
+    readonly property string verticalCountdown: !hours ? minuteText + "m"
+        : hourText + "h" + (minutes % 60 ? "\n" + minuteText + "m" : "")
 
     Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
 
@@ -53,9 +59,9 @@ BarWidget {
 
     function acceptStatus(code, normalExit) {
         const statusLine = output.text.split(/\r?\n/, 1)[0].trim()
-        const match = normalExit && code === 0 && /^Bitwarden window open; (\d{1,5}) seconds remaining\.$/.exec(statusLine)
+        const match = normalExit && code === 0 && /^Bitwarden window open; (\d{1,6}) seconds remaining\.$/.exec(statusLine)
         const now = Date.now()
-        const deadline = match && Number(match[1]) <= 86400 ? now + Math.max(1, Number(match[1])) * 1000 : 0
+        const deadline = match && Number(match[1]) <= 302400 ? now + Math.max(1, Number(match[1])) * 1000 : 0
         for (const widget of widgets()) {
             widget.nowMs = now
             widget.deadlineMs = deadline
@@ -68,11 +74,11 @@ BarWidget {
         else unlock.running = true
     }
 
-    function extendWindow(extraMinutes) {
+    function extendWindow(extraHours) {
         if (busy || !minutes) return
         // Release the popup's focus grab before the broker asks for confirmation.
         for (const widget of widgets()) widget.close()
-        extension.command = [client, "extend", String(extraMinutes)]
+        extension.command = [client, "extend", String(extraHours * 60)]
         extension.running = true
     }
 
@@ -133,9 +139,9 @@ BarWidget {
         anchors.fill: parent
         bar: root.bar
         text: root.vertical
-            ? (root.minutes ? "BW\n" + root.minuteText + "m" : "BW")
-            : (root.minutes ? " BW " + root.minuteText + " min" : " BW")
-        tooltipText: root.minutes ? strings.t("remaining").arg(root.minuteText) : strings.t("unlock")
+            ? (root.minutes ? "BW\n" + root.verticalCountdown : "BW")
+            : (root.minutes ? " BW " + root.countdown : " BW")
+        tooltipText: root.minutes ? strings.t("remaining").arg(root.countdown) : strings.t("unlock")
         onPressed: mouseButton => {
             if (mouseButton === Qt.LeftButton)
                 root.widgets()[0].probe(root, true)
@@ -170,7 +176,7 @@ BarWidget {
                 width: parent.width
                 wrapMode: Text.WordWrap
                 textFormat: Text.PlainText
-                text: strings.t("remaining").arg(root.minuteText)
+                text: strings.t("remaining").arg(root.countdown)
                 color: Commons.Color.popups.text
                 font.family: Style.font.family
                 font.pixelSize: Style.font.body
@@ -182,13 +188,13 @@ BarWidget {
                 enabled: !root.widgets()[0].busy
 
                 Repeater {
-                    model: [15, 30, 60]
+                    model: [12, 24, 72]
                     delegate: Button {
                         required property int modelData
                         width: (choices.width - 2 * choices.spacing) / 3
                         bordered: true
                         foreground: Commons.Color.popups.text
-                        text: strings.t("addMinutes").arg(Commons.I18n.formatNumber(modelData))
+                        text: strings.t("addHours").arg(Commons.I18n.formatNumber(modelData))
                         onClicked: root.widgets()[0].extendWindow(modelData)
                     }
                 }

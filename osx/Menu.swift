@@ -110,7 +110,7 @@ struct WindowClient {
         let prefix = "Bitwarden window open; "
         let suffix = " seconds remaining."
         guard code == 0, line.hasPrefix(prefix), line.hasSuffix(suffix),
-              let seconds = Int(line.dropFirst(prefix.count).dropLast(suffix.count)), (0...86_400).contains(seconds)
+              let seconds = Int(line.dropFirst(prefix.count).dropLast(suffix.count)), (0...302_400).contains(seconds)
         else { throw WindowError.unavailable }
         return seconds
     }
@@ -189,13 +189,21 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
+    private func countdown(_ seconds: Int) -> String {
+        let minutes = (seconds + 59) / 60
+        let hours = minutes / 60
+        if hours == 0 { return "\(minutes) min" }
+        if minutes % 60 == 0 { return "\(hours) h" }
+        return "\(hours) h \(minutes % 60) min"
+    }
+
     private func render() {
         let remaining = deadline.map { ContinuousClock.now.duration(to: $0).components }
         let seconds = remaining.map { max(0, Int($0.seconds) + ($0.attoseconds > 0 ? 1 : 0)) } ?? 0
         let open = seconds > 0
-        let title = open ? "BW \((seconds + 59) / 60) min" : "BW"
+        let title = open ? "BW \(countdown(seconds))" : "BW"
         let hint = errorText ?? (extending ? "Extending…" : starting ? "Unlocking…" :
-            (open ? "Locks in \((seconds + 59) / 60) min" : "Unlock Bitwarden for one hour"))
+            (open ? "Locks in \(countdown(seconds))" : "Unlock Bitwarden for 12 hours"))
         if let button = item.button {
             button.title = title
             button.image = NSImage(systemSymbolName: open ? "lock.open" : "lock", accessibilityDescription: nil)
@@ -285,12 +293,12 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func openMenu(seconds: Int) -> NSMenu {
         let menu = NSMenu()
-        menu.addItem(withTitle: "Locks in \((seconds + 59) / 60) min", action: nil, keyEquivalent: "")
+        menu.addItem(withTitle: "Locks in \(countdown(seconds))", action: nil, keyEquivalent: "")
         menu.addItem(.separator())
-        for minutes in [15, 30, 60] {
-            let choice = menu.addItem(withTitle: "Extend by \(minutes) min", action: #selector(extend(_:)), keyEquivalent: "")
+        for hours in [12, 24, 72] {
+            let choice = menu.addItem(withTitle: "Extend by \(hours) hours", action: #selector(extend(_:)), keyEquivalent: "")
             choice.target = self
-            choice.tag = minutes
+            choice.tag = hours * 60
             choice.representedObject = generation
         }
         return menu
@@ -331,7 +339,7 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func prompt(holding lock: AuthLock) {
         let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 320, height: 100),
                             styleMask: [.titled, .closable], backing: .buffered, defer: false)
-        panel.title = "Unlock Bitwarden for one hour"
+        panel.title = "Unlock Bitwarden for 12 hours"
         panel.isReleasedWhenClosed = false
         panel.isRestorable = false
         panel.delegate = self
