@@ -143,7 +143,7 @@ def serve(stamp):
                     elif cmd.startswith(b"extend "):
                         response = window.extend(token, user, cmd[7:], confirm, extend_runtime)
                     elif cmd == b"cli\n":
-                        core.serve_cli(conn, token, user, window)
+                        core.start_cli(conn, token, user, window, os._exit)
                         continue
                     elif cmd == b"obsidian":
                         response = core.escrow(token, user)

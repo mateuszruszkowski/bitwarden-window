@@ -59,6 +59,9 @@ elif cmd == "lock":
     assert "BW_SESSION" not in os.environ
 elif cmd == "sync":
     pass
+elif cmd == "edit":
+    (home / "waiting").touch()
+    sys.stdout.buffer.write(sys.stdin.buffer.read())
 elif cmd == "list":
     note = home / "fixture-item.json"
     print("[]" if not note.exists() or "--archived" in args or "--trash" in args else "[" + note.read_text() + "]")
@@ -364,6 +367,20 @@ def confirm_extension(command, env):
         for _ in range(2):
             self.assertEqual(json.loads(self.invoke(shim, "status").stdout)["status"], "unlocked")
         self.assertEqual(self.invoke(shim, "list", "items").stdout.strip(), b"[]")
+        # A downstream command can start waiting for input before the upstream one runs.
+        with subprocess.Popen([shim, "edit", "item"], env=self.env, stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as reader:
+            try:
+                until = time.monotonic() + 5
+                while not (self.home / "waiting").exists() and time.monotonic() < until:
+                    time.sleep(0.05)
+                self.assertTrue((self.home / "waiting").exists())
+                source = subprocess.run([shim, "list", "items"], env=self.env, capture_output=True, timeout=5)
+                self.assertEqual(source.returncode, 0)
+                self.assertEqual(reader.communicate(source.stdout, timeout=5), (b"[]\n", b""))
+            finally:
+                if reader.poll() is None:
+                    reader.kill()
         self.invoke(shim, "lock")
         self.assertEqual(self.invoke(self.client, "status", success=False).returncode, 1)
         self.assertEqual(json.loads(self.invoke(shim, "status").stdout)["status"], "locked")

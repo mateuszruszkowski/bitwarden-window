@@ -205,7 +205,7 @@ class Broker:
                         self.check_deadline()
                         if self.user is None:
                             raise core.Failure("closed")
-                        core.serve_cli(conn, self.token, self.user, self.window)
+                        core.start_cli(conn, self.token, self.user, self.window, self.retire)
                         return
                     else:
                         response = self.dispatch(data)

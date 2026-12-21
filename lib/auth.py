@@ -50,9 +50,9 @@ def main():
             sys.exit("An unlock is already in progress.")
         status = subprocess.run([broker, "status"], capture_output=True, env=env)
         if status.returncode == 0:
-            sys.stderr.buffer.write(status.stdout)
+            sys.stderr.buffer.write(status.stdout.split(b"\n", 1)[0] + b"\n")
             if shell_mode:
-                print("Full CLI access is available only in the shell that opened the window. To start here, run bw-window lock first.", file=sys.stderr)
+                print("Use bw status to check CLI access in this shell.", file=sys.stderr)
                 print("open")
             return
         if status.returncode != 1:

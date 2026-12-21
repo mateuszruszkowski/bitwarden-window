@@ -100,6 +100,10 @@ class TestCLI(fixtures["Fixture"]):
                     self.core.cli_client(args, None, None, None)
                 execute.assert_called_with(str(self.bw), [str(self.bw), *args])
             del os.environ["BW_SESSION"]
+            for name in ("BITWARDENCLI_APPDATA_DIR", "XDG_CONFIG_HOME"):
+                with patch.dict(os.environ, {name: "/another-profile"}), self.assertRaises(SystemExit):
+                    self.core.cli_client(["edit", "item"], None, None, None)
+                execute.assert_called_with(str(self.bw), [str(self.bw), "edit", "item"])
             self.configure()
             with self.assertRaises(SystemExit):
                 self.core.cli_client(["list"], None, None, None)

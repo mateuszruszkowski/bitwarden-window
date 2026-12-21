@@ -58,6 +58,9 @@ if cmd == "status":
 elif cmd == "sync":
     time.sleep(state.get("sync_delay", 0))
     sys.exit()
+elif cmd == "edit":
+    sys.stdout.buffer.write(sys.stdin.buffer.read())
+    sys.exit()
 elif cmd == "list":
     if state.get("list_error"):
         sys.exit(1)
@@ -1017,6 +1020,19 @@ except g["core"].Failure as exc:
             self.assertNotIn(TOKEN, status.stdout + status.stderr)
             self.assertEqual(json.loads(status.stdout)["status"], "unlocked")
         self.assertEqual(self.cli("cli", "list", "items").stdout.strip(), b"[]")
+        payload = [{"name": "x" * 250000}]
+        (self.home / "items").write_text(json.dumps(payload))
+        with subprocess.Popen([self.launcher, "cli", "list", "items"], stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE) as source:
+            try:
+                output = subprocess.run([self.launcher, "cli", "edit", "item"], stdin=source.stdout,
+                                        capture_output=True, timeout=10)
+                self.assertEqual(output.returncode, 0)
+                self.assertEqual(json.loads(output.stdout), payload)
+                self.assertEqual(source.wait(timeout=5), 0)
+            finally:
+                if source.poll() is None:
+                    source.kill()
         self.assertEqual(self.cli("cli", "lock").returncode, 0)
         self.assert_relocked()
 

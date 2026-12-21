@@ -389,7 +389,13 @@ def cli_command(args):
 
 
 def explicit_session(args):
-    return "BW_SESSION" in os.environ or any(arg.partition("=")[0] == "--session" for arg in args)
+    if "BW_SESSION" in os.environ or any(arg.partition("=")[0] == "--session" for arg in args):
+        return True
+    for key in ("BITWARDENCLI_APPDATA_DIR", "XDG_CONFIG_HOME"):
+        default = str(HOME_DIR / ".config") if key == "XDG_CONFIG_HOME" else None
+        if key in os.environ and os.environ[key] != CLI_ENV.get(key, default):
+            return True
+    return False
 
 
 def broker_command(args):
@@ -497,8 +503,42 @@ def run_cli(conn, token, window, args, cwd, fds):
                 child.kill()
 
 
+cli_slots = threading.BoundedSemaphore(8)
+
+
+def start_cli(conn, token, user, window, retire):
+    """Keep the broker responsive when a pipeline waits for another CLI client."""
+    if not cli_slots.acquire(blocking=False):
+        raise Failure("busy")
+
+    def handle(client):
+        try:
+            with client:
+                try:
+                    serve_cli(client, token, user, window)
+                except Failure as exc:
+                    try:
+                        client.sendall(str(exc).encode())
+                    except OSError:
+                        pass
+                    if str(exc) in ("auth", "expired", "vault"):
+                        retire(1)
+        finally:
+            cli_slots.release()
+
+    try:
+        client = conn.dup()
+        try:
+            threading.Thread(target=handle, args=(client,), daemon=True).start()
+        except RuntimeError:
+            client.close()
+            raise
+    except (OSError, RuntimeError):
+        cli_slots.release()
+        raise Failure("busy") from None
+
+
 def serve_cli(conn, token, user, window):
-    """Called under the platform operation lock, after peer authentication."""
     if not isinstance(user, Account) or not user.configuration.allow_full_cli:
         raise Failure("cli_disabled")
     if not user.server.startswith("https://"):
