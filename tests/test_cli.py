@@ -185,6 +185,27 @@ class TestCLI(fixtures["Fixture"]):
         self.assertTrue((self.home / "executed").exists())
         self.assertEqual(result.stderr, b"cli_timeout\n")
 
+    def test_running_command_follows_confirmed_extension(self):
+        deadline = self.window.deadline
+        clock = deadline - 1
+
+        def extend(*args):
+            nonlocal clock
+            if clock < deadline:
+                self.window.extend(TOKEN, self.user, b"720", lambda _: None)
+                clock = deadline + 1
+            return ([], [], [])
+
+        with patch.object(self.core, "now", side_effect=lambda: clock), \
+                patch.object(self.core, "account", return_value=self.user), \
+                patch.object(self.core.select, "select", side_effect=extend), \
+                patch.object(self.core.subprocess, "Popen") as launch:
+            child = launch.return_value.__enter__.return_value
+            child.poll.side_effect = [None, None, 0, 0]
+            child.returncode = 0
+            self.assertEqual(self.core.run_cli(None, TOKEN, self.window, ["sync"], "/", (0, 1, 2)), 0)
+            child.kill.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

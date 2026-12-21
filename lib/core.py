@@ -481,14 +481,14 @@ def cli_request(conn, data):
 
 
 def run_cli(conn, token, window, args, cwd, fds):
-    deadline = min(window.deadline, now() + CLI_TIMEOUT)
-    if now() >= deadline:
+    deadline = now() + CLI_TIMEOUT
+    if now() >= window.deadline:
         raise Failure("expired")
     with subprocess.Popen([BW, "--nointeraction", *args], env=bw_env(token), cwd=cwd,
                           stdin=fds[0], stdout=fds[1], stderr=fds[2]) as child:
         try:
             while child.poll() is None:
-                remaining = deadline - now()
+                remaining = min(deadline, window.deadline) - now()
                 if remaining <= 0:
                     raise Failure("expired" if now() >= window.deadline else "cli_timeout")
                 # The client sends nothing after its request. Stop even a blocked
